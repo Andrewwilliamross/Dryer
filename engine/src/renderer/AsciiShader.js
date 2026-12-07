@@ -20,18 +20,19 @@ out vec3 vN; out vec3 vP; flat out float vG;
 void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vP = mv.xyz; vG = gid; gl_Position = projectionMatrix * mv; }`;
 const PART_FS = HEAD + `
 layout(location = 0) out vec4 oShade; layout(location = 1) out vec4 oGeom; layout(location = 2) out vec4 oId;
-uniform vec3 uLight; uniform float uAlbedo, uId, uEdge;
+uniform vec3 uLight; uniform float uAlbedo, uId, uEdge, uBoost;
 in vec3 vN; in vec3 vP; flat in float vG;
 void main(){
   vec3 n = normalize(vN); float k = uAlbedo;
   if (dot(n, vP) > 0.0) { n = -n; k *= 0.72; }               // two-sided: inside faces are a little darker
   float lum = k * (0.2 + 0.8 * max(0.0, dot(n, uLight)));
+  lum = lum * (1.0 + 0.8 * uBoost) + 0.2 * uBoost;           // a part under the cursor or in the hand is lit up
   oShade = vec4(lum, uEdge, 0.0, 1.0); oGeom = vec4(n, -vP.z); oId = vec4(uId, vG, 0.0, 1.0);
 }`;
 export function partMaterial(p, shared) {
   return new THREE.RawShaderMaterial({ ...V3, vertexShader: PART_VS, fragmentShader: PART_FS, side: THREE.DoubleSide,
     polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
-    uniforms: { uLight: shared.uLight, uAlbedo: { value: p.mat }, uId: { value: p.id }, uEdge: { value: p.edge } } });
+    uniforms: { uLight: shared.uLight, uAlbedo: { value: p.mat }, uId: { value: p.id }, uEdge: { value: p.edge }, uBoost: { value: 0 } } });
 }
 export function depthOnlyMaterial() {
   return new THREE.RawShaderMaterial({ ...V3, side: THREE.DoubleSide, colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,

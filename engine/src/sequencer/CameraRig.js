@@ -1,11 +1,18 @@
 // Camera choreography: Assembled -> Build-Up -> Explosion -> Inspection Tour -> Reassembly, as smooth keyframes,
 // with shake and sway hooks driven from the signal bus. Also owns the framing maths (how far back the camera
-// must sit for the machine, and for the exploded layout, to fill a given character grid).
+// must sit for the machine, and for the exploded layout, to fill a given character grid), and the free camera:
+// the same orbit parameters, moved by hand instead of by the keyframes.
 import { TL } from '../core/timeline.js';
 import { clamp, lerp, sm, sh, xf, TAU, quatFromRotVec, quatRotate } from '../core/math.js';
 
 const { sin, cos, min, max, abs } = Math;
 const TG_ASM = [0, 19.5, 0], YAW0 = -0.7, PITCH0 = 0.3, D_ASM = 240;
+const D_MIN = 12, D_MAX = 3000, PITCH_MIN = -1.45, PITCH_MAX = 1.5;
+// Where the free camera starts and where F returns it: well back and low, with the machine in the lower middle of
+// the picture. That leaves empty space all round it to drag in, and room above it for what the blast throws up.
+const HOME = { tg: [0, 30, 0], D: D_ASM * 2.2, yaw: -0.6, pitch: 0.16, k: 0 };
+const copy = (p) => ({ tg: p.tg.slice(), D: p.D, yaw: p.yaw, pitch: p.pitch, k: p.k });
+const wrap = (a) => a - TAU * Math.round(a / TAU);
 
 // view matrix (rows: right, up, forward) for an orbit camera
 export function camBasis(yaw, pitch, D, tg) {
@@ -19,14 +26,20 @@ export function camBasis(yaw, pitch, D, tg) {
 }
 
 export class CameraRig {
-  constructor() { this.blastT = -1e9; this.pose = null; }
+  constructor() {
+    this.blastT = -1e9; this.pose = null;
+    this.dir = null;     // what the choreography asks for: { tg, D, yaw, pitch, k }
+    this.free = null;    // what the operator has, when the camera is in their hands (same shape); null = choreographed
+    this.goal = null;    // where the free camera is heading; it eases toward this
+    this.fly = null;     // a timed move of the free camera, only ever started on request: { from, to(), t, dur, home }
+  }
   reset() { this.blastT = -1e9; }
   onBlast(t) { this.blastT = t; }
 
-  // grid: { cols, rows, PW, PH, topRows, botRows }
+  // grid: { cols, rows, PW, PH, topRows, botRows, k }; k is the size of a HUD cell in picture cells
   fit(grid, parts) {
     this.grid = grid;
-    const { cols, rows, PW, PH, topRows, botRows } = grid;
+    const { cols, rows, PW, PH, topRows, botRows } = grid, hc = cols / (grid.k || 1);
     this.portrait = rows * 2 > cols * 1.15;
     this.yawX = this.portrait ? -0.1 : -0.92; this.pitchX = this.portrait ? 0.85 : 0.36;
     this.cx = PW / 2; this.cy = (topRows + (rows - topRows - botRows) / 2) * 6;
@@ -40,7 +53,7 @@ export class CameraRig {
     }
     this.F = 1 / r;
     // exploded framing sets how far the camera pulls back, and where the picture is centred
-    this.labelMargin = cols >= 200 ? 31 / cols : cols >= 100 ? 17 / cols : 0.02;
+    this.labelMargin = hc >= 200 ? 31 / hc : hc >= 100 ? 17 / hc : 0.02;
     const pts = [];
     for (const p of parts) {
       if (p.follow || p.screw) continue;
@@ -69,6 +82,13 @@ export class CameraRig {
       [TL.T_RE + 3.6, ...A], [TL.T_END, ...A]];
   }
 
+  // stock framings, as free-camera parameters: 'home' (the free camera's own), 'exp' (the exploded view with its
+  // callouts), 'asm' (the machine filling the picture, as the show opens)
+  stock(which) {
+    if (which === 'exp') return { tg: this.tgX.slice(), D: this.dX, yaw: this.yawX, pitch: this.pitchX, k: 1 };
+    return which === 'asm' ? { tg: TG_ASM.slice(), D: D_ASM, yaw: YAW0, pitch: PITCH0, k: 0 } : copy(HOME);
+  }
+
   // the nominal exploded-view pose, used to lay out the margin callouts
   explodedPose() { return this.make(this.tgX, this.dX, this.yawX, this.pitchX, 1, 0, 0); }
 
@@ -77,19 +97,77 @@ export class CameraRig {
     return { V, eye: V.eye, tg, D, cx: this.cx + shx + k * this.exoX, cy: this.cy + shy + k * this.exoY, F3: this.F * 3, fadeA: 1 + z0 * fadeB, fadeB };
   }
 
-  update(t, frame, bus) {
+  // the keyframed camera at time t, with its sway hooks: vocals swing the orbit, air adds a slow breathing drift
+  directed(t, bus) {
     const K = this.keys(); let i = 0; while (i < K.length - 2 && t >= K[i + 1][0]) i++;
     const A = K[i], B = K[i + 1], u = sm(A[0], B[0], t), v = bus.values;
     const tg = [0, 1, 2].map((n) => lerp(A[1][n], B[1][n], u));
     const D = Math.exp(lerp(Math.log(A[2]), Math.log(B[2]), u));
-    // sway hooks: vocals swing the orbit, air adds a slow breathing drift
     const post = t > this.blastT && this.blastT > 0 && t < TL.T_RE;
     const yaw = lerp(A[3], B[3], u) + 0.07 * (v.vocals * 2 - 1) + (post ? 0.07 * sin((t - this.blastT) * 0.5) : 0) + 0.02 * v.air * sin(t * 2.1);
+    return { tg, D, yaw, pitch: lerp(A[4], B[4], u), k: lerp(A[5], B[5], u) };
+  }
+
+  update(t, frame, bus) {
+    const v = bus.values, coming = this.fly && this.fly.home;
+    if (!this.free || coming) this.dir = this.directed(t, bus);
+    const S = this.free || this.dir;
     // shake hooks: every kick, and the blast itself
+    const post = t > this.blastT && this.blastT > 0 && t < TL.T_RE;
     const PH = this.grid.PH, sk = PH * (0.012 * v.kick + 0.004 * v.stress * v.stress * v.stress * (post ? 0 : 1) + (t >= this.blastT ? 0.05 * Math.exp(-(t - this.blastT) * 3.2) : 0));
     this.shake = sk;
-    this.pose = this.make(tg, D, yaw, lerp(A[4], B[4], u), lerp(A[5], B[5], u), sh(frame * 2.1) * sk, sh(frame * 2.1 + 9) * sk);
+    this.pose = this.make(S.tg, S.D, S.yaw, S.pitch, S.k, sh(frame * 2.1) * sk, sh(frame * 2.1 + 9) * sk);
     return this.pose;
+  }
+
+  // --- free camera ---
+  // Angles in radians, picture distances in samples (3 per character across, 6 down), as project() returns them.
+  // The free camera moves only when the operator moves it, or asks for a framing with frame().
+  params() { return copy(this.free || this.dir || this.stock('home')); }
+  heading() { return this.goal ? copy(this.goal) : null; }      // where the free camera is going, for keeping across reloads
+  takeOver() { if (!this.free) { this.free = this.params(); this.goal = copy(this.free); } }
+  touch() { this.takeOver(); this.fly = null; this.goal.k = 0; }
+  orbit(dyaw, dpitch) { this.touch(); const g = this.goal; g.yaw += dyaw; g.pitch = clamp(g.pitch + dpitch, PITCH_MIN, PITCH_MAX); }
+  pan(dx, dy) {
+    this.touch(); const g = this.goal, V = this.pose.V, s = g.D / this.pose.F3;
+    for (let i = 0; i < 3; i++) g.tg[i] += (-V[i] * dx + V[3 + i] * dy) * s;
+    this.bound(g);
+  }
+  // f > 1 backs away; with a picture point given, that point stays under the cursor
+  dolly(f, sx, sy) {
+    this.touch(); const g = this.goal, D1 = clamp(g.D * f, D_MIN, D_MAX);
+    if (sx !== undefined) {
+      const V = this.pose.V, s = (g.D - D1) / this.pose.F3, ox = sx - this.pose.cx, oy = sy - this.pose.cy;
+      for (let i = 0; i < 3; i++) g.tg[i] += (V[i] * ox - V[3 + i] * oy) * s;
+      this.bound(g);
+    }
+    g.D = D1;
+  }
+  bound(g) { g.tg[0] = clamp(g.tg[0], -320, 320); g.tg[1] = clamp(g.tg[1], -10, 180); g.tg[2] = clamp(g.tg[2], -320, 320); }
+  set(p) { this.touch(); const g = this.goal; if (p.tg) g.tg = p.tg.slice(); for (const n of ['D', 'yaw', 'pitch', 'k']) if (typeof p[n] === 'number') g[n] = p[n]; g.D = clamp(g.D, D_MIN, D_MAX); g.pitch = clamp(g.pitch, PITCH_MIN, PITCH_MAX); this.bound(g); this.free = copy(g); }
+  // fly to one of the stock framings
+  frame(which, dur = 0.9) { this.takeOver(); this.fly = { from: copy(this.free), to: () => this.stock(which), t: 0, dur }; }
+  // give the camera back to the choreography, gliding over `dur` seconds
+  handsOff(dur = 0) {
+    if (!this.free || dur <= 0) { this.free = this.goal = this.fly = null; return; }
+    this.fly = { from: copy(this.free), to: () => this.dir, t: 0, dur, home: true };
+  }
+
+  // real-time easing of the free camera; dt in seconds of wall clock
+  tick(dt) {
+    const f = this.free; if (!f) return;
+    const y = this.fly;
+    if (y) {
+      const to = y.to(); if (!to) return;                     // the choreographed pose is not known until the next update
+      y.t += dt; const u = sm(0, 1, y.t / y.dur), a = y.from, dyaw = wrap(to.yaw - a.yaw);
+      for (let i = 0; i < 3; i++) f.tg[i] = lerp(a.tg[i], to.tg[i], u);
+      f.D = Math.exp(lerp(Math.log(a.D), Math.log(to.D), u)); f.yaw = a.yaw + dyaw * u; f.pitch = lerp(a.pitch, to.pitch, u); f.k = lerp(a.k, to.k, u);
+      if (y.t >= y.dur) { this.fly = null; if (y.home) this.free = this.goal = null; else { f.yaw = to.yaw; this.goal = copy(f); } }
+      return;
+    }
+    const g = this.goal, a = 1 - Math.exp(-dt * 16);
+    for (let i = 0; i < 3; i++) f.tg[i] += (g.tg[i] - f.tg[i]) * a;
+    f.D *= Math.exp(Math.log(g.D / f.D) * a); f.yaw += (g.yaw - f.yaw) * a; f.pitch += (g.pitch - f.pitch) * a; f.k += (g.k - f.k) * a;
   }
 
   // world point -> picture sample coordinates (3 samples per cell across, 6 down) and view depth

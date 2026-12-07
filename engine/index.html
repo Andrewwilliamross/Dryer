@@ -8,7 +8,7 @@
 <style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none}
 body{display:flex;align-items:center;justify-content:center;touch-action:manipulation}
-#stage{position:relative;line-height:0}
+#stage{position:relative;line-height:0;touch-action:none;user-select:none;-webkit-user-select:none}
 #stage canvas{display:block;image-rendering:pixelated}
 #hud{position:absolute;left:0;top:0;pointer-events:none}
 #err{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:#bbb;font:14px ui-monospace,Menlo,Consolas,monospace;padding:24px;text-align:center}
@@ -16,7 +16,7 @@ body{display:flex;align-items:center;justify-content:center;touch-action:manipul
 </head>
 <body>
 <div id="stage">
-  <canvas id="gl" aria-label="Greyscale ASCII animation: a gas tumble dryer runs, wears out, shakes itself apart, explodes into a labelled exploded view of its parts, and reassembles."></canvas>
+  <canvas id="gl" aria-label="Interactive greyscale ASCII rendering of a gas tumble dryer in 3D: drag to orbit, scroll to zoom, drag a part to pull it off; it can be worn out, blown apart into a labelled exploded view of its parts, and reassembled."></canvas>
   <canvas id="hud"></canvas>
 </div>
 <div id="err"></div>

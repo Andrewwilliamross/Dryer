@@ -7,9 +7,12 @@ import { Chassis } from './Chassis.js';
 import { Constraints, PANELS, AXLES } from './Constraints.js';
 import { BlastController } from './BlastController.js';
 
-const G_FLOOR = 0x0001, G_PART = 0x0002;
+const G_FLOOR = 0x0001, G_PART = 0x0002, G_HAND = 0x0004;
 const groups = (member, filter) => ((member << 16) | filter) >>> 0;
-const ATTACHED = groups(G_PART, 0), LOOSE = groups(G_PART, G_FLOOR);
+// A mounted part touches nothing. A freed part lands on the floor. A part the operator has handled is also solid
+// to every other freed part, but never to mounted ones, which start nested inside one another by design.
+const ATTACHED = groups(G_PART, 0), LOOSE = groups(G_PART, G_FLOOR | G_HAND), HAND = groups(G_PART | G_HAND, G_FLOOR | G_PART | G_HAND), LIMP = groups(G_PART, G_FLOOR);
+const FREED = groups(G_FLOOR | G_HAND, G_PART);   // as a query filter: every part that is off its mount, and nothing else
 export const GRAVITY = -70;
 
 let ready = null;
@@ -32,6 +35,8 @@ export class PhysicsWorld {
     this.R = R; this.machine = machine; this.world = null;
     this.bodies = machine.parts.filter((p) => !p.follow);
     this.chassis = new Chassis();
+    this.gravity = true;          // whether parts the operator has let go of fall, or stay where they were left
+    this.onDetach = null;         // (part, point) when a part is pulled off its mount by hand
     this.reset();
   }
 
@@ -42,7 +47,7 @@ export class PhysicsWorld {
     world.timestep = DT; world.numSolverIterations = 8;
     this.rng = mulberry32(0x5eed);
     this.chassis.reset();
-    this.sockOut = false; this.frame = 0;
+    this.sockOut = false; this.frame = 0; this.hold = null; this.byCollider = new Map();
 
     const floor = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, -1, 0));
     world.createCollider(R.ColliderDesc.cuboid(600, 1, 600).setRestitution(0.5).setFriction(0.7).setCollisionGroups(groups(G_FLOOR, 0xffff)), floor);
@@ -66,10 +71,11 @@ export class PhysicsWorld {
       else cd = R.ColliderDesc.cuboid(h[0], h[1], h[2]).setTranslation(...c).setRestitution(0.35);
       p.mass = p.screw ? 0.05 : clamp(0.3 + Math.cbrt(h[0] * h[1] * h[2] * 8) * 0.55, 0.3, 9);
       p.collider = world.createCollider(cd.setMass(p.mass).setFriction(0.6).setCollisionGroups(ATTACHED), p.body);
-      p.free = false;
+      p.free = false; p.hand = false; p.solid = false; p.prev = null; this.byCollider.set(p.collider.handle, p);
+      p.limp = p.name === 'harness' || p.name === 'belt';   // wire and rubber: their bounding boxes are mostly air, so nothing bumps into them
     }
-    // a freed part is dynamic and collides with the floor (parts never collide with each other: they start
-    // interpenetrating by design, as real nested assemblies do)
+    // a freed part is dynamic and collides with the floor (parts never collide with each other while mounted:
+    // they start interpenetrating by design, as real nested assemblies do)
     const freeBody = (p, collide = true) => {
       if (p.kinematic) { p.body.setBodyType(R.RigidBodyType.Dynamic, true); p.kinematic = false; }
       p.collider.setCollisionGroups(collide ? LOOSE : ATTACHED); p.free = true;
@@ -88,22 +94,131 @@ export class PhysicsWorld {
   popScrew() { return this.chassis.active && this.constraints.popScrew(this.chassis, this.rng); }
   ejectSock() {
     const p = this.machine.byName.cloth0;
-    if (this.sockOut || !this.chassis.active) return false;
+    if (this.sockOut || !this.chassis.active || p.free) return false;
     this.sockOut = true; this.freeBody(p);
     const o = quatRotate(this.chassis.quat, [-2, DIM.AX - 2, 9]), c = this.chassis;
     p.body.setTranslation({ x: c.pos[0] + o[0], y: c.pos[1] + o[1], z: c.pos[2] + o[2] }, true);
     p.body.setLinvel({ x: -4, y: 9, z: 24 }, true); p.body.setAngvel({ x: 7, y: 3, z: 1 }, true);
     return true;
   }
+  // the blast; fired again once the machine is apart, it kicks the parts out of the exploded view a second time
   triggerBlast() {
-    if (!this.chassis.active) return false;
-    this.constraints.releaseAll(); this.chassis.active = false; this.blast.trigger(this.chassis);
+    if (this.blast.mode === 'reassemble') return false;
+    if (this.chassis.active) { this.constraints.releaseAll(); this.chassis.active = false; }
+    this.blast.trigger(this.chassis, this.hold && this.hold.part);
     return true;
   }
-  reassemble() { if (this.blast.mode === 'explode') this.blast.reassemble(); }
+  // the exploded view without the blast; true when this took the machine apart, false when it only called strays back
+  form() {
+    if (this.blast.mode === 'reassemble') return false;
+    const whole = this.chassis.active;
+    if (whole) { this.constraints.releaseAll(); this.chassis.active = false; }
+    this.blast.form(this.hold && this.hold.part);
+    return whole;
+  }
+  // let go of the exploded view: every part becomes a loose body, solid to the others, and falls
+  dropAll() {
+    if (this.blast.mode !== 'explode') return false;
+    this.gravity = true;
+    for (const p of this.bodies) this.take(p);
+    return true;
+  }
+  // everything goes home, whether the machine was blown apart or only picked at
+  reassemble() {
+    if (this.blast.mode === 'reassemble') return false;
+    this.release();
+    if (this.chassis.active) { this.constraints.releaseAll(); this.chassis.active = false; }
+    this.blast.reassemble();
+    return true;
+  }
+
+  // --- hands on ---
+  // A part is taken hold of at a point, and a critically damped spring pulls that point toward the cursor. A part
+  // that is still mounted lets go once the spring has been stretched `pull` units; the door first swings on its
+  // hinge and comes off later. From then on the part is the operator's: the exploded-view spring leaves it alone
+  // and it is solid to every other part that is off its mount, until it is called back or the machine is reassembled.
+  mates(p) { return p.name === 'motor' ? [p, this.machine.byName.rotor] : [p]; }   // the rotor rides on the motor's shaft
+  canGrab(p) { return !!(p && p.body) && this.blast.mode !== 'reassemble'; }
+  grab(p, point, pull = 2.5) {
+    if (!this.canGrab(p)) return false;
+    this.release();
+    const t = p.body.translation(), r = p.body.rotation();
+    this.hold = { part: p, local: quatRotate([-r.x, -r.y, -r.z, r.w], [point[0] - t.x, point[1] - t.y, point[2] - t.z]), target: point.slice(), anchor: point.slice(), pull, stretch: 0 };
+    if (p.free) this.take(p);
+    else if (p.name === 'door') this.constraints.remove(this.constraints.latch);   // unlatched, it swings on its hinge
+    return true;
+  }
+  dragTo(target) { if (this.hold) this.hold.target = target; }
+  release() {
+    const h = this.hold; if (!h) return null;
+    this.hold = null;
+    if (h.part.hand) {
+      const b = h.part.body, v = b.linvel(), s = Math.hypot(v.x, v.y, v.z);
+      if (s > 260) b.setLinvel({ x: (v.x * 260) / s, y: (v.y * 260) / s, z: (v.z * 260) / s }, true);   // a throw, not a launch
+      this.tune(h.part);
+    }
+    return h.part;
+  }
+  take(p) {
+    for (const q of this.mates(p)) {
+      if (!q.free) this.freeBody(q);
+      if (q.hand) continue;
+      q.hand = true; q.solid = q.cloth === undefined;         // the laundry waits (see settle); everything else is solid at once
+      q.collider.setCollisionGroups(q.limp || !q.solid ? LIMP : HAND);
+    }
+    this.tune(p);
+  }
+  // The laundry is inside the drum when the drum is lifted out, and two solid bodies that begin inside one another
+  // are thrown apart. So a towel that has been let loose touches only the floor until it is clear of other parts.
+  settle() {
+    for (const p of this.bodies) if (p.hand && !p.solid && !this.blocked(p)) { p.solid = true; p.collider.setCollisionGroups(HAND); }
+  }
+  blocked(p) {
+    const co = p.collider; let hit = false;
+    this.world.intersectionsWithShape(co.translation(), co.rotation(), co.shape, (other) => {
+      const q = this.byCollider.get(other.handle);
+      // not in the way: wire and rubber, its own shaft or housing, and a later part that is itself waiting (it waits for this one)
+      if (!q || q === p || q.limp || q.axleTo === p.name || p.axleTo === q.name || (q.hand && !q.solid && q.id > p.id)) return true;
+      hit = true; return false;
+    }, undefined, FREED, co);
+    return hit;
+  }
+  tune(p) {
+    const held = !!this.hold && this.hold.part === p, g = this.gravity;
+    // (a part left floating goes to sleep, and changing its gravity does not wake it by itself)
+    for (const q of this.mates(p)) { q.body.setGravityScale(g ? 1 : 0, true); q.body.setLinearDamping(held ? 0.2 : g ? 0.12 : 2.4); q.body.setAngularDamping(held ? 5 : g ? 0.9 : 2.4); q.body.wakeUp(); }
+  }
+  setGravity(on) { this.gravity = !!on; for (const p of this.bodies) if (p.hand) this.tune(p); }
+  detach(p) {
+    if (p.free) return false;
+    this.constraints.detach(p, this.chassis, this.rng);
+    this.take(p);
+    if (p.name === 'drum') for (const c of this.bodies) if (c.cloth !== undefined && !c.free) this.take(c);   // the load drops out with it
+    if (this.onDetach) this.onDetach(p, this.hold && this.hold.part === p ? this.hold.anchor : null);
+    return true;
+  }
+  pull() {
+    const h = this.hold; if (!h) return;
+    const p = h.part, b = p.body, t = b.translation(), r = b.rotation(), a = quatRotate([r.x, r.y, r.z, r.w], h.local);
+    const ax = t.x + a[0], ay = t.y + a[1], az = t.z + a[2], dx = h.target[0] - ax, dy = h.target[1] - ay, dz = h.target[2] - az;
+    h.anchor = [ax, ay, az]; h.stretch = Math.hypot(dx, dy, dz);
+    if (!p.free) {
+      const swinging = p.name === 'door' && this.constraints.hinge.alive;
+      if (h.stretch > (swinging ? Math.max(6, h.pull * 3) : h.pull)) this.detach(p);
+      else if (!swinging) return;                             // still mounted: nothing moves until it lets go
+    }
+    // spring on the held point, as an impulse there, so a part held off-centre swings from the hand
+    const m = b.mass(), c = b.worldCom(), v = b.linvel(), w = b.angvel(), rx = ax - c.x, ry = ay - c.y, rz = az - c.z;
+    const vx = v.x + w.y * rz - w.z * ry, vy = v.y + w.z * rx - w.x * rz, vz = v.z + w.x * ry - w.y * rx, wn = 14;
+    let fx = wn * wn * dx - 2 * wn * vx, fy = wn * wn * dy - 2 * wn * vy, fz = wn * wn * dz - 2 * wn * vz;
+    const f = Math.hypot(fx, fy, fz), cap = 5000; if (f > cap) { fx *= cap / f; fy *= cap / f; fz *= cap / f; }
+    b.applyImpulseAtPoint({ x: fx * m * DT, y: fy * m * DT, z: fz * m * DT }, { x: ax, y: ay, z: az }, true);
+  }
 
   step(bus) {
     const c = this.chassis, frame = this.frame++;
+    // where everything was before this step, so a frame drawn between two steps can show the pose in between
+    for (const p of this.bodies) { const t = p.body.translation(), r = p.body.rotation(), a = p.prev || (p.prev = new Float64Array(7)); a[0] = t.x; a[1] = t.y; a[2] = t.z; a[3] = r.x; a[4] = r.y; a[5] = r.z; a[6] = r.w; }
     c.update(bus, DT, this.rng, frame);
     if (c.active) {
       this.chassisBody.setNextKinematicTranslation({ x: c.pos[0], y: c.pos[1], z: c.pos[2] });
@@ -120,12 +235,14 @@ export class PhysicsWorld {
     }
     this.constraints.update(bus, c, this.rng, frame);
     this.blast.update(DT, c);
+    this.settle(); this.pull();
     this.world.step();
   }
 
   // --- read-outs ---
   doorAngle() { const r = this.machine.byName.door.body.rotation(); return 2 * Math.atan2(r.y, r.w); }
   drumRpm() { const b = this.machine.byName.drum.body, w = b.angvel(), r = b.rotation(), z = quatRotate([r.x, r.y, r.z, r.w], [0, 0, 1]); return (w.x * z[0] + w.y * z[1] + w.z * z[2]) * 60 / TAU; }
+  loose() { let n = 0; for (const p of this.bodies) if (p.hand) n++; return n; }
   // order-independent digest of every body's pose, for determinism checks
   digest() {
     let h = 0;
