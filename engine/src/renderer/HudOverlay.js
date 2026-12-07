@@ -1,6 +1,8 @@
-// 2D canvas laid over the WebGL picture, on the same character grid: telemetry, fault log, phase and timeline,
-// margin callouts with leader lines for the exploded view, and tags that ride on the parts during the
-// inspection pass. Everything is plain text in the same monospace cell as the picture.
+// 2D canvas laid over the WebGL picture, on a character grid: telemetry, fault log, phase and timeline, margin
+// callouts with leader lines for the exploded view, tags that ride on the parts during the inspection pass, and
+// the operator's controls (a row of buttons, the name of the part under the cursor, a help panel).
+// Everything is plain text in a monospace cell. That cell is k picture cells on a side: 1 at the stock density,
+// more when the picture is drawn in smaller characters, so the read-outs stay legible.
 import { TL, PHASE_NAMES } from '../core/timeline.js';
 import { clamp, sm, hash } from '../core/math.js';
 
@@ -8,12 +10,14 @@ const pad = (v, n) => String(v).padStart(n, '0');
 const bar = (v, n) => { const k = Math.round(clamp(v, 0, 1) * n); return '[' + '#'.repeat(k) + '.'.repeat(n - k) + ']'; };
 
 export class HudOverlay {
-  constructor(canvas) { this.canvas = canvas; this.ctx = canvas.getContext('2d'); this.slots = []; this.tags = []; }
+  constructor(canvas) { this.canvas = canvas; this.ctx = canvas.getContext('2d'); this.slots = []; this.tags = []; this.hit = []; this.k = 1; }
 
-  resize(grid, atlas) {
-    this.grid = grid; this.atlas = atlas;
-    this.canvas.width = grid.cols * atlas.cwPx; this.canvas.height = grid.rows * atlas.chPx;
-    this.ch = new Uint8Array(grid.cols * grid.rows); this.g = new Uint8Array(grid.cols * grid.rows); this.bands = [];
+  // grid: the picture's { cols, rows, k }; font: { cwPx, chPx, font, baseline } of one HUD cell (k picture cells)
+  resize(grid, font) {
+    const k = this.k = grid.k || 1;
+    this.grid = { cols: grid.cols / k, rows: grid.rows / k, topRows: 3, botRows: 3 }; this.atlas = font;
+    this.canvas.width = this.grid.cols * font.cwPx; this.canvas.height = this.grid.rows * font.chPx;
+    this.ch = new Uint8Array(this.grid.cols * this.grid.rows); this.g = new Uint8Array(this.ch.length); this.bands = [];
   }
 
   // --- cell buffer ---
@@ -23,13 +27,13 @@ export class HudOverlay {
 
   // margin callouts are laid out once per resize, against the nominal exploded-view camera
   layout(machine, rig) {
-    const { cols, rows, topRows, botRows } = this.grid, pose = rig.explodedPose(), short = cols < 200, L = [], R = [];
+    const { cols, rows, topRows, botRows } = this.grid, k = this.k, pose = rig.explodedPose(), short = cols < 200, L = [], R = [];
     const list = machine.parts.filter((p) => p.label && !p.follow);
     this.tags = list.filter((p) => p.name !== 'base').map((p) => ({ p, text: p.label.slice(0, 5) + p.sl }));
     const keep = cols >= 100 ? list : list.filter((p) => /DRUM$|MOTOR|BLOWER W|VALVE|BELT|DOOR|SOCK|TOP|FUNNEL|REAR P/.test(p.sl));
     for (const p of keep) {
       const s = rig.project([p.tg[0] + p.c[0], p.tg[1] + p.c[1], p.tg[2] + p.c[2]], pose);
-      (s.x / 3 < cols / 2 ? L : R).push({ p, sy: s.y / 6, text: short ? p.sl : p.label });
+      (s.x / (3 * k) < cols / 2 ? L : R).push({ p, sy: s.y / (6 * k), text: short ? p.sl : p.label });
     }
     this.slots = [];
     const place = (A, left) => {
@@ -42,7 +46,9 @@ export class HudOverlay {
     this.slots.sort((a, b) => a.row - b.row).forEach((s, i) => { s.order = i; });
   }
 
-  anchor(p, rig) { const v = p.group.localToWorld(p.group.position.clone().set(p.c[0], p.c[1], p.c[2])), s = rig.project([v.x, v.y, v.z]); return s.z < 4 ? null : { x: Math.round(s.x / 3), y: Math.round(s.y / 6) }; }
+  // picture samples -> HUD cell
+  cell(s) { return { x: Math.round(s.x / (3 * this.k)), y: Math.round(s.y / (6 * this.k)) }; }
+  anchor(p, rig) { const v = p.group.localToWorld(p.group.position.clone().set(p.c[0], p.c[1], p.c[2])), s = rig.project([v.x, v.y, v.z]); return s.z < 4 ? null : this.cell(s); }
 
   labels(t, rig) {
     const { cols, rows, topRows } = this.grid;
@@ -75,18 +81,70 @@ export class HudOverlay {
     }
   }
 
-  // state: { t, paused, bus, rig, physics, screwCount }
+  // --- the operator's controls ---
+  // An item is a run of segments, { t: text, id?: clickable, on?: lit, off?: unavailable }, that stays on one row.
+  // Items are packed left to right into as many rows as they need.
+  pack(items) {
+    const { cols } = this.grid, lines = [[]]; let x = 1;
+    for (const it of items) {
+      const w = it.reduce((n, s) => n + s.t.length, 0);
+      if (x > 1 && x + w > cols - 1) { lines.push([]); x = 1; }
+      lines[lines.length - 1].push(it); x += w + 2;
+    }
+    return lines;
+  }
+  row(items, x, y, over) {
+    for (const it of items) {
+      for (const s of it) {
+        this.put(x, y, s.t, s.off ? 62 : s.id && s.id === over ? 255 : s.on ? 255 : s.id ? 178 : 105);
+        if (s.id && !s.off) this.hit.push({ id: s.id, x0: x, x1: x + s.t.length, y });
+        x += s.t.length;
+      }
+      x += 2;
+    }
+  }
+  // the button at a HUD cell, with a cell of slack all round so it can be hit with a finger
+  buttonAt(cx, cy) {
+    let best = null, bd = 9;
+    for (const h of this.hit) {
+      const dx = cx < h.x0 ? h.x0 - cx : cx >= h.x1 ? cx - h.x1 + 1 : 0, dy = Math.abs(cy - h.y), d = dx + dy * 1.5;
+      if (dx <= 1 && dy <= 1 && d < bd) { bd = d; best = h; }
+    }
+    return best && { id: best.id, frac: clamp((cx - best.x0 + 0.5) / (best.x1 - best.x0), 0, 1) };
+  }
+  zone(id) { return this.hit.find((h) => h.id === id) || null; }
+
+  // name tag on a point of the picture: { x, y (HUD cells), text, held }
+  tag(s) {
+    const { cols, topRows } = this.grid, w = s.text.length, left = s.x + 4 + w > cols - 1, up = s.y - 2 >= topRows + 1;
+    const tx = left ? s.x - 3 - w : s.x + 3, ty = up ? s.y - 2 : s.y + 2;
+    this.put(tx - 1, ty, ' ' + s.text + ' ', s.held ? 255 : 235);
+    this.put(s.x + (left ? -1 : 1), s.y + (up ? -1 : 1), left === up ? '\\' : '/', 160);
+    this.put(s.x, s.y, s.held ? '@' : 'o', 255);
+  }
+  box(lines) {
+    const { cols, rows } = this.grid, w = Math.min(cols - 2, Math.max(...lines.map((l) => l.length)) + 4), h = lines.length + 2;
+    const x0 = Math.floor((cols - w) / 2), y0 = Math.max(2, Math.floor((rows - h) / 2)), edge = '+' + '-'.repeat(w - 2) + '+';
+    this.put(x0, y0, edge, 200); this.put(x0, y0 + h - 1, edge, 200);
+    lines.forEach((l, i) => this.put(x0, y0 + 1 + i, '| ' + l.slice(0, w - 4).padEnd(w - 4) + ' |', i === 0 ? 255 : 190));
+  }
+
+  // state: { t, paused, bus, rig, physics, screwCount, run?, ui? }
+  //   run: 0..1 progress of the life test, when it is not read off the clock
+  //   ui:  { play, labels, bar: [items], over: id, tip, status, tag, hint, help: [lines] } when the page is interactive
   draw(state) {
-    const { t, bus, rig, physics } = state, { cols, rows } = this.grid, v = bus.values, big = cols >= 120, ph = v.phase, G = 200, D = 120;
-    this.ch.fill(0); this.g.fill(0); this.bands = [];
-    const pre = physics.chassis.active, s = v.stress;
+    const { t, bus, rig, physics, ui } = state, { cols, rows } = this.grid, v = bus.values, big = cols >= 120, ph = v.phase, G = 200, D = 120;
+    this.ch.fill(0); this.g.fill(0); this.bands = []; this.hit = [];
+    const pre = physics.chassis.active, s = v.stress, play = !!ui && ui.play;
+    // the operator's buttons take the bottom rows; the timeline of the scripted run takes one
+    const lines = play ? this.pack(ui.bar) : null, nb = play ? Math.max(2, lines.length) : 1, base = rows - nb;
     // percussion and the last moments before the blast scramble the read-outs
     const pr = pre ? 0.3 * sm(0.86, 1, s) + 0.3 * v.snare * Math.max(v.other_perc, 0.4) : 0, fr = Math.floor(t * 20);
     const glitch = (str) => { if (pr <= 0) return str; let o = ''; for (let i = 0; i < str.length; i++) o += hash(fr * 3.1 + i * 7.7 + str.length) < pr && str[i] !== ' ' ? String.fromCharCode(33 + Math.floor(hash(fr + i * 3.3) * 93)) : str[i]; return o; };
-    this.band(0); this.band(1); this.band(rows - 1); if (pre && t >= TL.T_RUN) this.band(2);
+    this.band(0); this.band(1); for (let y = base; y < rows; y++) this.band(y); if (pre && t >= TL.T_RUN) this.band(2);
     this.put(1, 0, big ? 'TUMBLE DRYER / GAS / 7.4 CU.FT / FRONT LOAD' : 'GAS TUMBLE DRYER', G);
     this.putR(cols - 2, 0, (big ? 'PHASE ' : '') + (ph + 1) + '/6 ' + PHASE_NAMES[ph], ph === 2 && Math.floor(t * 4) % 2 ? 255 : G);
-    const run = clamp((t - TL.T_RUN) / (TL.T_BOOM - TL.T_RUN), 0, 1), cyc = Math.floor(14212 * Math.pow(run, 3.2)), rpm = Math.abs(physics.drumRpm());
+    const run = state.run !== undefined ? state.run : clamp((t - TL.T_RUN) / (TL.T_BOOM - TL.T_RUN), 0, 1), cyc = Math.floor(14212 * Math.pow(run, 3.2)), rpm = Math.abs(physics.drumRpm());
     if (pre) {
       const g = 0.2 * clamp(v.bass * 2.5, 0, 1) + 8.4 * s * s * s + 2 * v.kick, tmp = 21 + 37 * sm(1, 5, t) + 140 * s * s;
       if (t < TL.T_RUN) {
@@ -104,14 +162,28 @@ export class HudOverlay {
       const a = t - TL.T_LAB - 2.2;
       if (a > 0 && big) {
         const s1 = 'CAUSE OF FAILURE   14,212 CYCLES / 11.4 YEARS / LINT SERVICE: NEVER', s2 = 'ASSEMBLIES 26   FASTENERS ' + state.screwCount + '   SERVICEABLE 0';
-        this.band(rows - 3); this.band(rows - 2); this.put(1, rows - 3, s1.slice(0, Math.floor(a * 45)), D + 20); this.put(1, rows - 2, s2.slice(0, Math.max(0, Math.floor((a - 1.6) * 45))), D + 20);
+        this.band(base - 2); this.band(base - 1); this.put(1, base - 2, s1.slice(0, Math.floor(a * 45)), D + 20); this.put(1, base - 1, s2.slice(0, Math.max(0, Math.floor((a - 1.6) * 45))), D + 20);
       }
     } else { const d = t > TL.T_RE + 3.9; this.put(1, 1, d ? 'REASSEMBLED.  RETURNED TO SERVICE.  CYCLE 00000' : 'REASSEMBLING...  TORQUE ' + state.screwCount + ' FASTENERS', d && Math.floor(t * 4) % 2 ? 255 : G); }
-    // timeline
-    const n = cols - (big ? 34 : 4), pos = Math.floor((t / TL.T_END) * n), marks = [TL.T_RUN, TL.T_FAIL, TL.T_BOOM, TL.T_LAB, TL.T_TOUR, TL.T_RE].map((x) => Math.floor((x / TL.T_END) * n));
-    let tl = ''; for (let i = 0; i < n; i++) tl += i === pos ? '>' : marks.includes(i) ? '|' : i < pos ? '=' : '.';
-    this.put(1, rows - 1, '[' + tl + ']', D); if (big) this.putR(cols - 2, rows - 1, (state.paused ? 'PAUSED  ' : '') + 'SPACE PAUSE  </> SCRUB', 90);
-    this.labels(t, rig);
+    if (play) {
+      // buttons, and under them a line of mouse hints and live counts when there is a row to spare
+      lines.forEach((ln, i) => this.row(ln, 1, base + i, ui.over));
+      if (lines.length < nb) { this.put(1, rows - 1, ui.tip.slice(0, Math.max(0, cols - ui.status.length - 6)), 84); this.putR(cols - 2, rows - 1, ui.status, 150); }
+    } else {
+      // timeline, with the keys beside it
+      const keys = ui ? ui.bar : null, kw = keys ? keys.reduce((n, it) => n + it.reduce((m, sg) => m + sg.t.length, 0) + 2, 0) : 0;
+      const side = (state.paused ? 'PAUSED  ' : '') + 'SPACE PAUSE  </> SCRUB', room = big ? side.length + kw + (state.paused ? 4 : 12) : 4;
+      const n = cols - room, pos = Math.floor((t / TL.T_END) * n), marks = [TL.T_RUN, TL.T_FAIL, TL.T_BOOM, TL.T_LAB, TL.T_TOUR, TL.T_RE].map((x) => Math.floor((x / TL.T_END) * n));
+      let tl = ''; for (let i = 0; i < n; i++) tl += i === pos ? '>' : marks.includes(i) ? '|' : i < pos ? '=' : '.';
+      this.put(1, rows - 1, '[' + tl + ']', D);
+      if (big) { this.putR(cols - 2 - kw, rows - 1, side, 90); if (keys) this.row(keys, cols - kw, rows - 1, ui.over); }
+    }
+    if (!ui || ui.labels) this.labels(t, rig);
+    if (ui) {
+      if (ui.hint) { const h = ui.hint.slice(0, cols - 4); this.put(Math.floor((cols - h.length) / 2) - 1, 4, ' ' + h + ' ', 235); }
+      if (ui.tag) this.tag(ui.tag);
+      if (ui.help) this.box(ui.help);
+    }
     this.paint();
   }
 

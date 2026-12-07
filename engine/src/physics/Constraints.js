@@ -40,7 +40,16 @@ export class Constraints {
     const body1 = to ? to.body : this.chassisBody;
     const a1 = to ? [p.home[0] - to.home[0], p.home[1] - to.home[1], p.home[2] - to.home[2]] : p.home;
     const j = this.world.createImpulseJoint(this.R.JointData.revolute(V(a1), V([0, 0, 0]), V([0, 0, 1])), body1, p.body, true);
+    if (to) j.setContactsEnabled(false);   // a shaft and the housing it turns in never push each other apart
     this.axles.push({ part: p, joint: j, alive: true, ratio, gain, permanent });
+  }
+
+  // Take one part off the machine by hand: its own joints go, and a panel takes its screws with it.
+  detach(p, chassis, rng) {
+    for (const c of this.fixed) if (c.part === p && c.alive) { this.remove(c); for (const s of this.screws) if (s.alive && s.part.panel === p) this.popScrew(chassis, rng, s); }
+    for (const c of this.screws) if (c.part === p && c.alive) { this.remove(c); this.popped++; }
+    for (const c of this.axles) if (c.part === p && !c.permanent) this.remove(c);
+    if (this.hinge && this.hinge.part === p) { this.remove(this.hinge); this.remove(this.latch); }
   }
 
   remove(c) { if (c && c.alive) { this.world.removeImpulseJoint(c.joint, true); c.alive = false; } }

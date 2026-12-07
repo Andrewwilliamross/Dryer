@@ -1,26 +1,41 @@
 // The explosion and what follows it. At the blast every body becomes dynamic and gets a radial impulse and a
 // spin; gravity and the floor act on it. A damped spring then fades in and carries each part to its place in the
 // exploded view, and at reassembly a stiffer one carries it home.
+//
+// A part the operator has picked up (p.hand) is left alone by the exploded-view spring until it is called back.
 import { sm, quatRotate, quatErrorVec } from '../core/math.js';
 import { DIM } from '../parts/MeshFactory.js';
+
+const held = (p, keep) => !!keep && (p === keep || p.axleTo === keep.name);   // what is in the operator's hand stays there
 
 export class BlastController {
   constructor(R, bodies, freeBody) { this.R = R; this.bodies = bodies; this.freeBody = freeBody; this.mode = 'idle'; this.age = 0; }
 
-  trigger(chassis) {
+  trigger(chassis, keep) {
     for (const p of this.bodies) {
+      if (held(p, keep)) continue;
       const b = p.body;
-      this.freeBody(p);
+      this.freeBody(p); p.hand = p.solid = false;
       const v = b.linvel();
       b.setLinvel({ x: v.x * 0.3 + chassis.vel[0] + p.v0[0], y: Math.max(0, v.y * 0.3) + p.v0[1], z: v.z * 0.3 + chassis.vel[2] + p.v0[2] }, true);
       if (!p.spin) b.setAngvel({ x: p.w0[0], y: p.w0[1], z: p.w0[2] }, true);
-      b.setLinearDamping(0.45);
+      b.setLinearDamping(0.45); b.setAngularDamping(0.05);
     }
     this.mode = 'explode'; this.age = 0;
   }
 
+  // The exploded view without the explosion: everything is let go and floats out to its place. When the machine
+  // is already apart, this calls back whatever was carried off or dropped.
+  form(keep) {
+    for (const p of this.bodies) {
+      if (held(p, keep)) continue;
+      this.freeBody(p); p.hand = p.solid = false; p.body.setLinearDamping(0.45); p.body.setAngularDamping(0.05);
+    }
+    if (this.mode !== 'explode') { this.mode = 'explode'; this.age = 0.35; }
+  }
+
   reassemble() {
-    for (const p of this.bodies) { p.body.setGravityScale(0, true); p.body.setLinearDamping(0); this.freeBody(p, false); }
+    for (const p of this.bodies) { p.hand = p.solid = false; p.body.setGravityScale(0, true); p.body.setLinearDamping(0); p.body.setAngularDamping(0.05); this.freeBody(p, false); }
     this.mode = 'reassemble'; this.age = 0;
   }
 
@@ -30,6 +45,7 @@ export class BlastController {
     const explode = this.mode === 'explode';
     const gAll = explode ? sm(0.35, 2.2, this.age) : 1;
     for (const p of this.bodies) {
+      if (p.hand) continue;
       const b = p.body;
       let g = gAll, wn = 2.4, zeta = 0.8, tg = p.tg, tq = p.tq;
       if (explode) b.setGravityScale(1 - g, true);

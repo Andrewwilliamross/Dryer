@@ -4,7 +4,7 @@
 // camera-facing discs with grain.
 import * as THREE from 'three';
 import { TL, DT } from '../core/timeline.js';
-import { sm, sh, hash, TAU, mulberry32, quatRotate } from '../core/math.js';
+import { sm, sh, hash, lerp, TAU, mulberry32, quatRotate } from '../core/math.js';
 import { lineMaterial, puffMaterial } from './AsciiShader.js';
 import { LAYER } from './AsciiRenderer.js';
 
@@ -36,9 +36,17 @@ export class Effects {
     this.reset();
   }
 
-  reset() { this.rng = mulberry32(0xf1a5e); this.sparks = []; this.puffs = []; this.blastAge = -1; this.flash = 0; this.smokeAcc = 0; this.arcN = 0; this.sparkCount = 0; }
+  reset() { this.rng = mulberry32(0xf1a5e); this.sparks = []; this.puffs = []; this.blastAge = -1; this.formAge = -1; this.flash = 0; this.smokeAcc = 0; this.arcN = 0; this.sparkCount = 0; }
 
   // --- emitters ---
+  // a few sparks where a part was pulled off its mount
+  sparkAt(p, n = 10) {
+    const r = this.rng;
+    for (let i = 0; i < n; i++) this.sparks.push({ p: p.slice(), v: [(r() * 2 - 1) * 18, 6 + r() * 20, (r() * 2 - 1) * 18], age: 0, life: 0.45, drag: 0, g: -90 });
+    this.sparkCount += n;
+  }
+  // the exploded view was formed without a blast: draw its centre line, but no scorch and no shock ring
+  form() { this.formAge = 0; }
   spark(n, chassis) {
     const r = this.rng, s = SRC[(this.arcN++ * 2) % 3], o = quatRotate(chassis.quat, s), p = [chassis.pos[0] + o[0], chassis.pos[1] + o[1], chassis.pos[2] + o[2]];
     for (let i = 0; i < n; i++) this.sparks.push({ p: p.slice(), v: [(r() * 2 - 1) * 22, 10 + r() * 26, (r() * 2 - 1) * 22], age: 0, life: 0.55, drag: 0, g: -90 });
@@ -75,33 +83,44 @@ export class Effects {
     }
     this.puffs = this.puffs.filter((p) => p.age < p.life);
     if (this.blastAge >= 0) { this.blastAge += dt; this.flash = Math.exp(-this.blastAge * 7); if (this.flash < 0.01) this.flash = 0; }
+    if (this.formAge >= 0) this.formAge += dt;
   }
 
   // --- write the pools into the GPU buffers ---
-  sync(t) {
-    let n = 0; const P = this.pos, L = this.lum;
+  // alpha < 1: the frame falls between two steps, and the particles are drawn that far along their last move.
+  // tether: [from, to] world points, the stretched spring between a held part and the cursor.
+  sync(t, alpha = 1, tether = null) {
+    let n = 0; const P = this.pos, L = this.lum, back = (1 - alpha) * DT;
     const seg = (a, b, c, d, e, f, l) => { if (n >= MAX_SEG) return; P.set([a, b, c, d, e, f], n * 6); L[n * 2] = L[n * 2 + 1] = l; n++; };
-    for (const s of this.sparks) { const k = 0.035 + (s.drag ? 0.01 : 0); seg(s.p[0], s.p[1], s.p[2], s.p[0] - s.v[0] * k, Math.max(0.05, s.p[1] - s.v[1] * k), s.p[2] - s.v[2] * k, 1 - 0.7 * s.age / s.life); }
+    for (const s of this.sparks) {
+      const k = 0.035 + (s.drag ? 0.01 : 0), x = s.p[0] - s.v[0] * back, y = back ? Math.max(0.05, s.p[1] - s.v[1] * back) : s.p[1], z = s.p[2] - s.v[2] * back;
+      seg(x, y, z, x - s.v[0] * k, Math.max(0.05, y - s.v[1] * k), z - s.v[2] * k, 1 - 0.7 * s.age / s.life);
+    }
+    if (tether) {
+      const [a, b] = tether, len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), m = Math.max(2, Math.min(40, Math.round(len / 0.9)));
+      for (let i = 0; i < m; i += 2) { const u = i / m, w = (i + 1) / m; seg(lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerp(a[2], b[2], u), lerp(a[0], b[0], w), lerp(a[1], b[1], w), lerp(a[2], b[2], w), 0.95); }
+    }
     if (this.blastAge >= 0) {
-      const a = this.blastAge, f = Math.min(1, a * 8) * (1 - sm(TL.T_RE + 3, TL.T_END, t));
+      const a = Math.max(0, this.blastAge - back), f = Math.min(1, a * 8) * (1 - sm(TL.T_RE + 3, TL.T_END, t));
       for (let i = 0; i < 28; i++) { const an = (i / 28) * TAU + sh(i) * 0.1, r0 = 5 + 4 * hash(i + 1), r1 = 14 + 22 * hash(i + 2); seg(r0 * Math.cos(an), 0.02, r0 * Math.sin(an), r1 * Math.cos(an), 0.02, r1 * Math.sin(an), 0.42 * f); }
       const R = 10 + 170 * (1 - Math.exp(-a * 2.6)), rl = 0.9 * Math.exp(-a * 2.2);
       if (rl > 0.02) for (let i = 0; i < 72; i++) { const a0 = (i / 72) * TAU, a1 = ((i + 1) / 72) * TAU; seg(R * Math.cos(a0), 0.05, R * Math.sin(a0), R * Math.cos(a1), 0.05, R * Math.sin(a1), rl); }
-      // dashed centre line through the exploded stack
-      const fa = sm(2.5, 5.4, a) * (1 - sm(TL.T_RE, TL.T_RE + 1, t));
-      if (fa > 0.01) {
-        const c = STACK.map((nm) => this.machine.byName[nm].group.localToWorld(new THREE.Vector3(...this.machine.byName[nm].c)));
-        for (let i = 0; i < c.length - 1; i++) for (let k = 0; k < 12; k += 2) { const u = c[i].clone().lerp(c[i + 1], k / 12), w = c[i].clone().lerp(c[i + 1], (k + 1.1) / 12); seg(u.x, u.y, u.z, w.x, w.y, w.z, 0.5 * fa); }
-      }
+    }
+    // dashed centre line through the exploded stack
+    const apart = Math.max(this.blastAge, this.formAge), fa = apart >= 0 ? sm(2.5, 5.4, apart) * (1 - sm(TL.T_RE, TL.T_RE + 1, t)) : 0;
+    if (fa > 0.01) {
+      const c = STACK.map((nm) => this.machine.byName[nm].group.localToWorld(new THREE.Vector3(...this.machine.byName[nm].c)));
+      for (let i = 0; i < c.length - 1; i++) for (let k = 0; k < 12; k += 2) { const u = c[i].clone().lerp(c[i + 1], k / 12), w = c[i].clone().lerp(c[i + 1], (k + 1.1) / 12); seg(u.x, u.y, u.z, w.x, w.y, w.z, 0.5 * fa); }
     }
     this.lineGeo.setDrawRange(0, n * 2); this.lineGeo.attributes.position.needsUpdate = true; this.lineGeo.attributes.lum.needsUpdate = true;
     let m = 0;
     for (const p of this.puffs) {
-      if (m >= MAX_PUFF) break; const a = p.age; let rad, k;
+      if (m >= MAX_PUFF) break; const a = Math.max(0, p.age - back); let rad, k;
       if (p.fire) { rad = 4 + 15 * (1 - Math.exp(-1.8 * a)); k = 0.95 * Math.exp(-2.6 * a) + 0.16 * Math.exp(-0.5 * a) * sm(0, 0.3, a); }
       else { rad = 1.6 + 3.2 * a; k = p.k * Math.sin((Math.PI * a) / p.life); }
       if (k < 0.004) continue;
-      this.pCenter.set(p.p, m * 3); this.pParam.set([rad, k, p.seed], m * 3); m++;
+      if (back) this.pCenter.set([p.p[0] - (p.fire ? p.v[0] * back : 0), p.p[1] - p.v[1] * back, p.p[2] - p.v[2] * back], m * 3); else this.pCenter.set(p.p, m * 3);
+      this.pParam.set([rad, k, p.seed], m * 3); m++;
     }
     this.puffGeo.instanceCount = m; this.puffGeo.attributes.iCenter.needsUpdate = true; this.puffGeo.attributes.iParam.needsUpdate = true;
   }

@@ -82,6 +82,73 @@ for (const [w, h, scale] of [[1440, 900, 1], [390, 844, 3]]) {
   ok((await D(() => window.__dryer.getStats())).t === p1, 'SPACE pauses');
   await page.keyboard.press('r'); ok((await D(() => window.__dryer.getStats())).frame === 0, 'R resets');
   await page.keyboard.press('ArrowRight'); ok((await D(() => window.__dryer.getStats())).frame === 60, '> scrubs forward one second');
+
+  // --- hands-on mode: free camera, parts pulled off and carried, the lifecycle on command ---
+  const base = await D(() => window.__dryer.stepFrame(1500).digest), vw = page.viewportSize(), mid = [vw.width / 2, vw.height / 2];
+  const h0 = await D(() => { const d = window.__dryer; d.setMode('play'); d.command('reset'); d.pause(); d.camera.frame(); return d.advance(150); }), home = h0.camera;
+  ok(h0.mode === 'play' && h0.stage === 'run' && h0.jointsAlive === 39 && h0.cameraFree, 'hands-on mode: the machine is whole and running, and the camera is free');
+  const cam = await D(() => { const d = window.__dryer, a = d.text().join('\n'), c0 = d.camera.get(); d.camera.orbit(0.9, 0.25); d.camera.dolly(0.6); d.advance(60);
+    const c1 = d.camera.get(), b = d.text().join('\n'); d.command('frame'); d.advance(80); return { changed: a !== b, dyaw: c1.yaw - c0.yaw, dpitch: c1.pitch - c0.pitch, zoom: c1.D / c0.D, home: d.camera.get().D }; });
+  ok(cam.changed && Math.abs(cam.dyaw - 0.9) < 0.01 && Math.abs(cam.dpitch - 0.25) < 0.01 && Math.abs(cam.zoom - 0.6) < 0.01 && Math.abs(cam.home - home.D) < 0.5,
+    `the camera orbits and dollies and the picture follows (yaw +${cam.dyaw.toFixed(2)}, pitch +${cam.dpitch.toFixed(2)}, distance x${cam.zoom.toFixed(2)}), and F brings back the home view`);
+  await page.mouse.move(vw.width * 0.88, vw.height * 0.16); await page.mouse.down(); await page.mouse.move(vw.width * 0.68, vw.height * 0.2, { steps: 5 }); await page.mouse.up();
+  const m1 = await D(() => { const d = window.__dryer; d.advance(60); return d.camera.get(); });
+  await page.mouse.move(...mid); await page.mouse.wheel(0, -300);
+  const m2 = await D(() => { const d = window.__dryer; d.advance(60); const c = d.camera.get(); d.camera.frame(); d.advance(5); return c; });
+  ok(m1.yaw - home.yaw > 0.2 && m2.D < m1.D * 0.9, `a mouse drag on empty space orbits (yaw +${(m1.yaw - home.yaw).toFixed(2)} rad) and the wheel zooms (distance ${m1.D.toFixed(0)} -> ${m2.D.toFixed(0)})`);
+  await page.mouse.move(...mid); await page.keyboard.down('Alt'); await page.mouse.down(); await page.mouse.move(mid[0] + 100, mid[1], { steps: 5 }); await page.mouse.up(); await page.keyboard.up('Alt');
+  const alt = await D(() => { const d = window.__dryer; d.advance(60); const s = d.getStats(); d.camera.frame(); d.advance(5); return s; });
+  ok(alt.camera.yaw < home.yaw - 0.2 && alt.jointsAlive === 39 && alt.loose === 0, `alt-drag orbits even with a part under the cursor, and pulls nothing off (yaw ${(alt.camera.yaw - home.yaw).toFixed(2)} rad)`);
+  const under = await D(([x, y]) => window.__dryer.pick(x, y), mid);
+  await page.mouse.move(...mid); await page.mouse.down(); await page.mouse.move(mid[0] + 30, mid[1] - 140, { steps: 6 }); await page.waitForTimeout(150);
+  const g1 = await D(() => window.__dryer.advance(50)); await page.mouse.up(); const g2 = await D(() => window.__dryer.advance(5));
+  ok(under && g1.hold === under && g1.loose >= 1 && g1.jointsAlive < 39 && g2.hold === null, `a mouse drag on a part pulls it off its mount: ${under} comes away, ${39 - g1.jointsAlive} joints let go`);
+  const hands = await D(() => { const d = window.__dryer, B = (n) => d.getBody(n), S = () => d.getStats(); d.command('reset'); d.advance(150);
+    const t0 = B('top'); d.grab('top', 3); d.drag([t0.pos[0], t0.pos[1] + 1.5, t0.pos[2]]); d.advance(10); const held = !B('top').free;
+    d.drag([t0.pos[0] + 5, t0.pos[1] + 22, t0.pos[2] + 10]); d.advance(45); const up = B('top'), s1 = S(); d.release(); d.advance(240); const down = B('top');
+    const dr = B('door'); d.grab('door', 3); d.drag([dr.pos[0] - 13.6, dr.pos[1], dr.pos[2] + 5]); d.advance(60); const swing = { a: S().doorAngle, free: B('door').free };
+    d.drag([dr.pos[0] - 10, dr.pos[1] + 5, dr.pos[2] + 40]); d.advance(60); const off = B('door').free; d.release();
+    const dm = B('drum'); d.grab('drum', 3); d.drag([dm.pos[0], dm.pos[1] + 30, dm.pos[2]]); d.advance(60); const drum = B('drum'), towel = B('cloth1'); d.release();
+    d.advance(120); const high = Math.max(...[0, 1, 2, 3, 4].map((i) => B('cloth' + i).pos[1]));
+    return { held, upFree: up.free, upY: up.pos[1], joints: s1.jointsAlive, popped: s1.screwsPopped, downY: down.pos[1], swing, off, drumY: drum.pos[1], drumFree: drum.free, towel: towel.free, high, faults: d.bus.faults.length }; });
+  ok(hands.held && hands.upFree && hands.joints === 34 && hands.popped === 4 && Math.abs(hands.upY - 59.35) < 1.5 && hands.downY < 2,
+    `the top plate holds against a short pull, comes off with its 4 screws on a long one, is carried to y=${hands.upY.toFixed(1)} and falls to the floor (y=${hands.downY.toFixed(1)}) when let go`);
+  ok(hands.swing.a > 0.1 && !hands.swing.free && hands.off, `the door swings on its hinge when pulled (${hands.swing.a.toFixed(2)} rad) and comes off when pulled further`);
+  ok(hands.drumFree && hands.drumY > 40 && hands.towel && hands.high < 8 && hands.faults === 3, `the drum lifts out (y=${hands.drumY.toFixed(1)}), the laundry drops out with it and stays down (highest piece y=${hands.high.toFixed(1)}), and each removal is logged`);
+  const dial = await D(() => { const d = window.__dryer, S = () => d.getStats(); d.command('reset'); d.advance(150); const out = [];
+    for (const w of [0.3, 0.6, 0.9]) { d.setWear(w); d.advance(160); const s = S(); out.push({ popped: s.screwsPopped, door: s.doorAngle, sparks: s.sparkCount, stage: s.stage }); }
+    d.setWear(1); d.advance(60); const s = S(); return { out, stage: s.stage, mode: s.blastMode, joints: s.jointsAlive }; });
+  ok(dial.out[0].popped > 0 && dial.out[0].popped < dial.out[1].popped && dial.out[1].popped < dial.out[2].popped && dial.out[0].door < 0.05 && dial.out[1].door > 0.2 && dial.out.every((o) => o.stage === 'run'),
+    `the wear dial brings on the failures in order: ${dial.out.map((o) => o.popped).join(' -> ')} screws popped at 30 / 60 / 90%, the latch lets go in between`);
+  ok(dial.stage === 'blast' && dial.mode === 'explode' && dial.joints === 1, 'the dial at 100% is the blast');
+  const apart = await D(() => { const d = window.__dryer, B = (n) => d.getBody(n), S = () => d.getStats(); d.advance(480); const settled = S().settled, camD = d.camera.get().D;
+    const m0 = B('motor'); d.grab('motor'); d.drag([m0.pos[0] + 40, m0.pos[1] + 30, m0.pos[2] + 20]); d.advance(60); const m1 = B('motor'), r1 = B('rotor'); d.release(); d.advance(150); const m2 = B('motor');
+    d.command('gravity'); const t0 = B('top'); d.grab('top'); d.drag([t0.pos[0] - 30, t0.pos[1] + 5, t0.pos[2] + 30]); d.advance(60); d.release(); d.advance(140); const f = B('top'); d.command('gravity'); d.advance(240); const g = B('top');
+    d.command('explode'); d.advance(420); const back = S();
+    d.command('drop'); d.advance(360); const ys = d.bodyNames().map((n) => B(n).pos[1]), ok = d.bodyNames().every((n) => B(n).pos.every(isFinite));
+    d.command('frame'); d.advance(80); const framed = d.camera.get(); d.camera.frame(); d.advance(5);
+    return { settled, camD, framed, carried: Math.hypot(m1.pos[0] - m0.pos[0] - 40, m1.pos[1] - m0.pos[1] - 30, m1.pos[2] - m0.pos[2] - 20), rotor: Math.hypot(r1.pos[0] - m1.pos[0], r1.pos[1] - m1.pos[1], r1.pos[2] - m1.pos[2]), fellY: m2.pos[1],
+      floatY: f.pos[1] - t0.pos[1], afterY: g.pos[1], back: back.settled, loose: back.loose, pile: { ok, low: Math.min(...ys), mean: ys.reduce((a, b) => a + b, 0) / ys.length } }; });
+  ok(apart.settled > 0.85 && Math.abs(apart.camD - home.D) < 0.5 && apart.framed.k > 0.99 && Math.hypot(apart.framed.yaw - home.yaw, apart.framed.pitch - home.pitch) > 0.1,
+    `the parts settle into the exploded view (${(apart.settled * 100).toFixed(0)}%) with the camera left where it was; F frames the exploded view on request`);
+  ok(apart.carried < 1.5 && apart.rotor < 0.2 && apart.fellY < 9, `a part is carried out of the exploded view (${apart.carried.toFixed(2)} units from the cursor, rotor still on its shaft) and falls when let go (y=${apart.fellY.toFixed(1)})`);
+  ok(Math.abs(apart.floatY - 5) < 1 && apart.afterY < apart.floatY + 30, `with gravity off a part stays where it is left; with gravity back on it falls`);
+  ok(apart.back > 0.85 && apart.loose === 0, `E calls the strays back into the exploded view (${(apart.back * 100).toFixed(0)}% in place)`);
+  ok(apart.pile.ok && apart.pile.low > -0.5 && apart.pile.mean < 8, `X drops the exploded view on the floor, the parts colliding with each other: mean height ${apart.pile.mean.toFixed(1)}, lowest y=${apart.pile.low.toFixed(2)}`);
+  const whole = await D(() => { const d = window.__dryer, S = () => d.getStats(); d.command('reassemble'); d.advance(330); const a = S(); d.advance(60); const b = S(); return { err: a.targetError, mode: a.blastMode, stage: b.stage, joints: b.jointsAlive, loose: b.loose, frame: b.frame }; });
+  ok(whole.mode === 'reassemble' && whole.err < 0.5 && whole.stage === 'run' && whole.joints === 39 && whole.loose === 0 && whole.frame < 60, `A puts the pile back together (worst error ${whole.err.toFixed(3)} units) and the machine returns to service whole`);
+  const dens = await D(() => { const d = window.__dryer, a = d.getStats(), b = d.setDensity(Math.max(3, a.cell[0] - 2)), c = d.setDensity(0); return { a: a.cols, b: b.cols, k: b.hudK, c: c.cols }; });
+  ok(dens.b > dens.a && dens.c === dens.a && dens.k >= 1, `character density is adjustable: ${dens.a} -> ${dens.b} columns (HUD cell x${dens.k}) and back`);
+  const again = await D(() => { const d = window.__dryer; d.setMode('show'); const s = d.stepFrame(1500); return { digest: s.digest, mode: s.mode, free: s.cameraFree, T: d.TL.T_BOOM }; });
+  ok(again.digest === base && again.mode === 'show' && !again.free && again.T === T.T_BOOM, 'back in the show, the timeline is restored and frame 1500 is the same frame as before');
+  // the operator's setup survives a reload
+  await D(() => { const d = window.__dryer; d.setMode('play'); d.camera.set({ D: 700, yaw: 0.4, pitch: 0.2, tg: [3, 25, -2] }); d.command('gravity'); d.command('time'); d.command('time'); });
+  const loaded = () => page.waitForFunction(() => window.__dryer && window.__dryer.ready, null, { timeout: 60000 });
+  await page.goto(server.url); await loaded(); const kept = await D(() => window.__dryer.getStats());
+  await page.goto(server.url + '?fresh'); await loaded(); const fresh = await D(() => window.__dryer.getStats());
+  ok(kept.mode === 'play' && Math.abs(kept.camera.D - 700) < 1 && Math.abs(kept.camera.yaw - 0.4) < 0.01 && kept.gravity === false && kept.timeScale === 0.25,
+    `a reload keeps the operator's view, gravity and speed (distance ${kept.camera.D.toFixed(0)}, gravity ${kept.gravity ? 'on' : 'off'}, time x${kept.timeScale})`);
+  ok(fresh.gravity === true && fresh.timeScale === 1 && Math.abs(fresh.camera.D - home.D) < 1 && Math.abs(fresh.camera.yaw - home.yaw) < 0.01, '?fresh opens with the defaults: the home view, gravity on, full speed');
   ok(errors.length === 0, 'no console errors or shader warnings ' + JSON.stringify(errors.slice(0, 3)));
   await page.close();
 }

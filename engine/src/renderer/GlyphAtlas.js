@@ -8,14 +8,19 @@ export const STRUCT = "|/\\-_=+.,'`\":;~^<>()[]{}!*#";  // line-like punctuation
 export const RAMP = ' ..::--==++**##%@';                // density ramp, used on flat areas
 export const NGLYPH = 95;                               // ASCII 32..126
 
-export function buildGlyphAtlas(cwPx, chPx) {
-  const cv = document.createElement('canvas'); cv.width = cwPx; cv.height = chPx;
-  const o = cv.getContext('2d', { willReadFrequently: true });
+// The font size and baseline that fit the monospace face into a cell of the given size (leaves `o.font` set to it).
+export function cellFont(cwPx, chPx, o = document.createElement('canvas').getContext('2d')) {
   o.font = '100px ' + FONT;
   const adv = o.measureText('M').width / 100, fpx = Math.min(cwPx / adv, chPx * 0.92);
   o.font = fpx + 'px ' + FONT;
   const mt = o.measureText('Mg|'), asc = mt.fontBoundingBoxAscent || fpx * 0.8, dsc = mt.fontBoundingBoxDescent || fpx * 0.2;
-  const base = Math.round((chPx - (asc + dsc)) / 2 + asc);
+  return { cwPx, chPx, font: fpx + 'px ' + FONT, baseline: Math.round((chPx - (asc + dsc)) / 2 + asc) };
+}
+
+export function buildGlyphAtlas(cwPx, chPx) {
+  const cv = document.createElement('canvas'); cv.width = cwPx; cv.height = chPx;
+  const o = cv.getContext('2d', { willReadFrequently: true });
+  const { font, baseline: base } = cellFont(cwPx, chPx, o);
   const data = new Uint8Array(NGLYPH * cwPx * chPx), vec = [], hw = cwPx / 3, hh = chPx / 3;
   for (let g = 0; g < NGLYPH; g++) {
     const chr = String.fromCharCode(32 + g);
@@ -36,5 +41,5 @@ export function buildGlyphAtlas(cwPx, chPx) {
   const texture = new THREE.DataTexture(data, NGLYPH * cwPx, chPx, THREE.RedFormat, THREE.UnsignedByteType);
   texture.minFilter = texture.magFilter = THREE.NearestFilter; texture.unpackAlignment = 1; texture.needsUpdate = true;
   const structIndex = Array.from(STRUCT).map((c) => c.charCodeAt(0) - 32), rampIndex = Array.from(RAMP).map((c) => c.charCodeAt(0) - 32);
-  return { texture, vec, structIndex, rampIndex, cwPx, chPx, font: fpx + 'px ' + FONT, baseline: base };
+  return { texture, vec, structIndex, rampIndex, cwPx, chPx, font, baseline: base };
 }

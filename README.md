@@ -7,7 +7,7 @@ Two implementations of the same machine (60 parts, 10,500 triangles, 2,223 detai
 | folder | what it is |
 | --- | --- |
 | `standalone/` | The original: no dependencies, no build. A software 3D rasteriser in one script, every frame a pure function of time. Open `dryer.html` in a browser. |
-| `engine/` | The modular GPU version: Three.js geometry, Rapier3D rigid bodies with breakable joints, a WebGL ASCII post-processing shader, and a `SignalBus` an audio system can drive. A Vite project; see `engine/README.md`. |
+| `engine/` | The modular GPU version, and the interactive one: Three.js geometry, Rapier3D rigid bodies with breakable joints, a WebGL ASCII post-processing shader, and a `SignalBus` an audio system can drive. You orbit the camera, pull parts off by hand and throw them, set the wear, and decide when it blows up and goes back together; the scripted 50-second sequence is one key away. A Vite project; see `engine/README.md`. |
 
 ## standalone/
 
@@ -29,3 +29,5 @@ npm run build
 npm run verify     # end-to-end checks (needs Playwright + Chromium)
 npm run video      # preview.mp4, 12 s at 60 fps (needs Playwright + ffmpeg)
 ```
+
+Drag to orbit (alt-drag orbits even over a part), scroll to zoom, drag a part to pull it off. `B` blast, `E` exploded view, `X` drop it on the floor, `A` reassemble, `[` `]` wear, `-` `+` character density, `P` the scripted sequence, `H` the full list.

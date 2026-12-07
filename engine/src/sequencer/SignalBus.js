@@ -22,7 +22,7 @@ export const CHANNELS = ['kick', 'snare', 'bass', 'vocals', 'other_perc', 'other
 export const FAULTS = [[13.0, 'W01 ROLLER BEARING NOISE'], [14.4, 'W02 BELT GLAZING / SLIP 4%'], [15.5, 'E11 EXHAUST RESTRICTED: LINT'], [16.4, 'E23 IDLER SPRING FATIGUE'],
   [17.2, 'E31 DOOR LATCH FAILURE'], [18.0, 'E40 MOTOR OVERCURRENT 9.8 A'], [18.6, 'E44 LOAD LOSS: 1 SOCK'], [19.2, 'E52 HI-LIMIT THERMOSTAT OPEN'],
   [19.8, 'E60 BELT SEPARATION'], [20.3, 'E77 FLAME SENSE LOST'], [20.7, 'E99 STRUCTURAL'], [21.0, '*** CONTAINMENT LOST ***']];
-const ARCS = [15.2, 16.3, 17.25, 17.9, 18.6, 19.1, 19.5, 19.9, 20.2, 20.45, 20.65, 20.82, 20.93];
+export const ARCS = [15.2, 16.3, 17.25, 17.9, 18.6, 19.1, 19.5, 19.9, 20.2, 20.45, 20.65, 20.82, 20.93];
 
 // Default standalone driver: every channel is a function of time, and lifecycle events fire as the clock
 // crosses their timestamps.
@@ -82,8 +82,14 @@ export class SignalBus {
   }
 
   // --- configuration ---
-  setDriver(driver) { this.driver = driver || new TimelineDriver(); this.driver.reset(); }
-  loadTrack(track) { if (track.phases) this.setTimeline(track.phases); this.setDriver(new TrackDriver(track)); }
+  // `keep` hands over to a driver that has already picked up the machine's state (see SandboxDriver.adopt), so it
+  // is not reset. A driver that moved the phase timestamps gets to put them back when it is replaced.
+  setDriver(driver, keep = false) {
+    const next = driver || new TimelineDriver();
+    if (next !== this.driver && this.driver && this.driver.release) this.driver.release();
+    this.driver = next; if (!keep) this.driver.reset();
+  }
+  loadTrack(track) { this.setDriver(new TrackDriver(track)); if (track.phases) this.setTimeline(track.phases); }
   setTimeline(phases) { for (const k in phases) if (k in TL && typeof phases[k] === 'number') TL[k] = phases[k]; }
   // Pin channels to fixed values on top of the driver; pass null for a channel to release it, or nothing to release all.
   setSignals(obj) {
