@@ -5,7 +5,9 @@
 //   hands-on (the default)   the operator orbits the camera, pulls parts off and throws them, sets the wear,
 //                            and decides when the machine blows, comes apart and goes back together
 //   the show (?show, ?t=, P) the 50-second lifecycle played from the clock; this is what stepFrame / seek and the
-//                            video export address, and it is deterministic
+//                            video export address, and it is deterministic. With a song loaded (drop the files on
+//                            the page, press O, or name them in the URL) the show is the music video instead: the
+//                            director's script compiled against the song's analysis, locked to the audio's clock
 // The camera can be moved by hand in both, and any hands-on command takes over from the show where it stands.
 // Hands-on, the camera moves only when the operator moves it, and the operator's setup (the view, gravity, speed,
 // density, labels) is kept across reloads.
@@ -17,6 +19,7 @@ import { layoutExploded } from './parts/ExplodedLayout.js';
 import { initPhysics, PhysicsWorld } from './physics/PhysicsWorld.js';
 import { SignalBus, CHANNELS } from './sequencer/SignalBus.js';
 import { SandboxDriver } from './sequencer/SandboxDriver.js';
+import { MusicVideoDirector } from './sequencer/MusicVideoDirector.js';
 import { CameraRig } from './sequencer/CameraRig.js';
 import { AsciiRenderer } from './renderer/AsciiRenderer.js';
 import { buildGlyphAtlas, cellFont } from './renderer/GlyphAtlas.js';
@@ -31,7 +34,7 @@ const MAX_PX = 1.6e7;             // canvas pixels beyond which the device pixel
 const CELL_MIN = 3, CELL_MAX = 24; // width of a character in device pixels
 
 const KEYS = { r: 'reset', b: 'blast', e: 'explode', a: 'reassemble', x: 'drop', g: 'gravity', t: 'time', '[': 'wear-', ']': 'wear+',
-  '-': 'dens-', _: 'dens-', '=': 'dens+', '+': 'dens+', f: 'frame', l: 'labels', p: 'show', h: 'help', '?': 'help' };
+  '-': 'dens-', _: 'dens-', '=': 'dens+', '+': 'dens+', f: 'frame', l: 'labels', p: 'show', h: 'help', '?': 'help', o: 'open' };
 const HELP = ['HANDS-ON CONTROLS', '',
   'DRAG ................ ORBIT THE CAMERA  (ARROW KEYS TOO)',
   'ALT + DRAG .......... ORBIT, EVEN WITH A PART UNDER THE CURSOR',
@@ -45,7 +48,8 @@ const HELP = ['HANDS-ON CONTROLS', '',
   '[ ]  WEAR (100% = BLAST)   - +  CHARACTER DENSITY',
   'T  SLOW MOTION             SPACE  FREEZE PHYSICS    .  ONE STEP',
   'F  BACK TO THE HOME VIEW   L  LABELS',
-  'P  PLAY THE SCRIPTED 50 S SEQUENCE', '',
+  'P  PLAY THE SCRIPTED SEQUENCE   O  OPEN A SONG (AUDIO + audio_data.json + mv_script.json)',
+  '   IN THE SHOW: SPACE PLAY / PAUSE, < > SCRUB; FILES CAN ALSO BE DROPPED ON THE PAGE', '',
   'THE CAMERA ONLY MOVES WHEN YOU MOVE IT.  YOUR VIEW, GRAVITY, SPEED',
   'AND DENSITY ARE KEPT WHEN THE PAGE RELOADS  (?fresh FOR THE DEFAULTS)', '',
   'H OR ESC CLOSES THIS'];
@@ -80,18 +84,21 @@ async function boot() {
   bus.on('reassemble', () => physics.reassemble());
   bus.on('form', () => { if (physics.form()) fx.form(); });
   bus.on('drop', () => physics.dropAll());
+  bus.on('rearm', () => { physics.rearm(); fx.rearm(); bus.faults.length = 0; });   // whole again mid-song, the log wiped
   let pulls = 0;
   physics.onDetach = (p, at) => { if (at) fx.sparkAt(at); bus.pushFault('U' + String(++pulls).padStart(2, '0') + ' PULLED OFF BY HAND: ' + (p.screw ? 'FASTENER' : p.sl || p.name.toUpperCase())); };
 
   // --- simulation: state after `frame` steps is the picture at t = frame / 60 ---
   let frame = 0, paused = false, grid = null, atlas = null, view = null, stepMs = 0, renderMs = 0, fps = 0;
   let cell = clamp(+params.get('cell') || 0, 0, CELL_MAX), timeScale = 1, labels = true, help = false, showDriver = bus.driver;
+  let director = null, audio = null, show = null, exact = false, glyphs = new Map(), density = null, hudMode = ['clean', 'off'].includes(params.get('hud')) ? params.get('hud') : 'full';   // the music video, when one is loaded
   const inPlay = () => bus.driver === sandbox;
-  const endFrame = () => Math.round(TL.T_END * FPS);
+  const directing = () => !!director && bus.driver === director;
+  const endFrame = () => (directing() ? director.frames : Math.round(TL.T_END * FPS));
   function resetSim() { frame = 0; pulls = 0; bus.reset(); physics.reset(); fx.reset(); rig.reset(); }
   function stepSim() {
     if (frame >= endFrame()) resetSim();
-    bus.update(frame); physics.step(bus); fx.step(bus, physics.chassis); frame++;
+    bus.update(frame); physics.step(bus, bus.timeScale); fx.step(bus, physics.chassis, bus.timeScale); frame++;
   }
   // Physics has history, so any frame is reached by replaying from the start; the replay is deterministic.
   function seekFrame(n) {
@@ -104,6 +111,7 @@ async function boot() {
   // hands-on picks the machine up exactly as it is; the show always starts from the top
   function enterPlay() {
     if (inPlay()) return;
+    if (audio) audio.pause();
     showDriver = bus.driver; sandbox.adopt(frame / FPS, bus, physics); bus.setDriver(sandbox, true);
     rig.takeOver();
   }
@@ -152,10 +160,14 @@ async function boot() {
       case 'labels': labels = !labels; break;
       case 'show': if (inPlay()) enterShow(); else { enterPlay(); restore(saved()); } paused = false; break;   // back from the show: the operator's own view again
       case 'help': help = !help; break;
-      case 'pause': paused = !paused; break;
+      case 'open': picker.click(); break;
+      case 'pause': if (audio && directing()) { if (audio.paused) audio.play().catch(() => {}); else audio.pause(); } else paused = !paused; break;
       case 'step': if (paused) stepSim(); break;
     }
   }
+
+  // glyph atlases by character width; the director's density track asks for many sizes, over and over
+  function glyphsFor(px) { let a = glyphs.get(px); if (!a) glyphs.set(px, (a = buildGlyphAtlas(px, px * 2))); return a; }
 
   function resize() {
     const W = Math.max(200, innerWidth), H = Math.max(150, innerHeight), small = Math.min(W, H) < 700;
@@ -171,9 +183,8 @@ async function boot() {
     const cols = Math.floor((W * dpr) / cwPx / k) * k, rows = Math.floor((H * dpr) / chPx / k) * k;
     grid = { cols, rows, PW: cols * 3, PH: rows * 6, topRows: 3 * k, botRows: 3 * k, k };
     view = { dpr, cwPx, chPx, k };
-    if (atlas) atlas.texture.dispose();
-    atlas = buildGlyphAtlas(cwPx, chPx);
-    ascii.resize(grid, atlas); hud.resize(grid, cellFont(cwPx * k, chPx * k));
+    atlas = glyphsFor(cwPx);
+    ascii.resize(grid, atlas, director ? director.maxDensity : 1); hud.resize(grid, cellFont(cwPx * k, chPx * k));
     for (const c of stage.querySelectorAll('canvas')) { c.style.width = (cols * cwPx) / dpr + 'px'; c.style.height = (rows * chPx) / dpr + 'px'; }
     layoutExploded(machine.parts, rows * 2 > cols * 1.15);
     rig.fit(grid, machine.parts); hud.layout(machine, rig);
@@ -200,11 +211,13 @@ async function boot() {
       [seg('[H]ELP', 'help', { on: help })],
     ];
   }
-  const showBar = () => [[seg(' [P] HANDS-ON', 'show')], [seg('[H]ELP', 'help', { on: help })]];
+  const showBar = () => [[seg(' [O]PEN', 'open')], [seg('[P] HANDS-ON', 'show')], [seg('[H]ELP', 'help', { on: help })]];
   function uiState() {
     const play = inPlay(), h = physics.hold;
-    return { play, labels, over: ui.over, tag: ui.tag(), help: help ? HELP : null, hint: play && !ui.used && !help ? (coarse ? HINT_TOUCH : HINT) : null,
-      bar: play ? playBar() : showBar(), tip: TIP,
+    // the margin callouts are laid out for the exploded-view framing; under a director's camera they are shown only there
+    const callouts = labels && (!directing() || play || (!!rig.dir && rig.dir.k > 0.95));
+    return { play, labels: callouts, over: ui.over, tag: ui.tag(), help: help ? HELP : null, hint: performance.now() < noteUntil ? noteText : play && !ui.used && !help ? (coarse ? HINT_TOUCH : HINT) : null,
+      bar: play ? playBar() : hudMode === 'full' ? showBar() : [], tip: TIP,
       status: physics.bodies.length + ' BODIES  ' + physics.constraints.alive() + ' JOINTS  ' + physics.loose() + ' LOOSE' + (h ? '  HOLDING ' + (h.part.sl || 'PART') : '') };
   }
 
@@ -212,20 +225,26 @@ async function boot() {
   function render(alpha = 1) {
     const t0 = performance.now(), t = Math.max(0, (frame - 1 + alpha) / FPS), v = bus.values;
     syncScene(machine, alpha); scene.updateMatrixWorld(true);
-    const pose = rig.update(t, frame, bus); rig.apply(camera, pose);
+    const dir = directing() ? director : null, look = dir ? dir.look(t) : null;
+    const pose = rig.update(t, frame, bus, dir ? dir.camera(t, rig, bus) : null, look ? look.shake : 0); rig.apply(camera, pose);
+    ascii.setDensity(density ?? (dir ? dir.density(t) : 1), glyphsFor);
     const h = physics.hold;
     fx.sync(t, alpha, h && h.stretch > 0.5 ? [h.anchor, h.target] : null);
     const fc = rig.project([0, 16, 0]);
     const fillK = (lerp(lerp(0.62, 0.46, sm(TL.T_BOOM, TL.T_BOOM + 2, t)), 0.3, sm(TL.T_TOUR, TL.T_TOUR + 2, t)) + 0.32 * sm(TL.T_RE + 0.5, TL.T_RE + 3.5, t)) * (1 - 0.2 * v.air);
-    ascii.render(scene, camera, { light: LIGHT, fadeA: pose.fadeA, fadeB: pose.fadeB, fillK, gain: 0.75 + 0.5 * v.brightness, flash: [fc.x, fc.y, fx.flash] });
+    ascii.render(scene, camera, { light: LIGHT, fadeA: pose.fadeA, fadeB: pose.fadeB, fillK: fillK + (look ? look.fill : 0), gain: 0.75 + 0.5 * v.brightness + (look ? look.gain : 0), flash: [fc.x, fc.y, fx.flash] });
     const play = inPlay();
-    hud.draw({ t, paused, bus, rig, physics, screwCount: machine.screwCount, run: play ? (sandbox.stage === 'run' ? runOf(sandbox.w) : 1) : undefined, ui: uiState() });
+    hud.draw({ t, paused, bus, rig, physics, screwCount: machine.screwCount, run: play ? (sandbox.stage === 'run' ? runOf(sandbox.w) : 1) : undefined, ui: uiState(),
+      clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
     renderMs = renderMs * 0.9 + (performance.now() - t0) * 0.1;
   }
 
   function getStats() {
     const c = physics.chassis, play = inPlay();
+    const vw = ascii.view;
     return { frame, t: frame / FPS, phase: bus.values.phase, paused, cols: grid.cols, rows: grid.rows, cell: [atlas.cwPx, atlas.chPx],
+      view: { cols: vw.cols, rows: vw.rows, cell: vw.cw, density: vw.density }, simScale: bus.timeScale, show: director ? director.script.title || 'untitled' : null, directing: directing(),
+      audio: audio ? { t: audio.currentTime, paused: audio.paused, duration: audio.duration } : null,
       parts: machine.parts.length, bodies: physics.bodies.length, tris: machine.parts.reduce((a, p) => a + p.tris, 0), lines: machine.parts.reduce((a, p) => a + p.lineCount, 0),
       jointsAlive: physics.constraints.alive(), screwsPopped: physics.constraints.popped, doorAngle: physics.doorAngle(), drumRpm: physics.drumRpm(),
       chassisActive: c.active, chassisY: c.pos[1], chassisPos: c.pos.slice(), camShake: rig.shake || 0, sparks: fx.sparks.length, sparkCount: fx.sparkCount, puffs: fx.puffs.length,
@@ -237,13 +256,13 @@ async function boot() {
   }
   // the frame as plain text: picture cells, with the HUD on top where the two share a grid
   function text() {
-    const cells = ascii.readCells(), out = [], over = grid.k === 1;
-    for (let y = 0; y < grid.rows; y++) { let s = ''; for (let x = 0; x < grid.cols; x++) { const i = y * grid.cols + x; s += String.fromCharCode((over && hud.ch[i]) || cells.ch[i] + 32); } out.push(s); }
+    const cells = ascii.readCells(), out = [], over = grid.k === 1 && ascii.view.stock;   // at another density the two grids do not line up
+    for (let y = 0; y < cells.rows; y++) { let s = ''; for (let x = 0; x < cells.cols; x++) { const i = y * cells.cols + x; s += String.fromCharCode((over && hud.ch[i]) || cells.ch[i] + 32); } out.push(s); }
     return out;
   }
 
   const ui = new Interaction({ stage, camera, rig, hud, physics, machine, grid: () => grid, run: command, title,
-    tap() { if (help) help = false; else if (!inPlay()) paused = !paused; } });
+    tap() { if (help) help = false; else if (!inPlay()) run('pause'); } });
 
   // --- loop: fixed 1/60 s steps, rendered as fast as the display asks ---
   let last = 0, acc = 0, fpsT = 0, fpsN = 0, wasPaused = false;
@@ -251,9 +270,22 @@ async function boot() {
   function tick(now) {
     const dt = Math.min(0.1, (now - last) / 1000 || 0); last = now;
     ui.update(dt);
+    if (audio && directing()) {
+      // The song's clock is the only clock: the picture is frame round(currentTime * 60), reached by stepping (or,
+      // after a scrub backward, by replaying from the top), a few milliseconds' worth per display frame.
+      const want = clamp(Math.round(audio.currentTime * FPS), 0, endFrame() - 1), s0 = performance.now();
+      if (want < frame && (exact || want < frame - 2)) resetSim();   // a clock that wobbles back a frame or two is not a scrub
+      let n = 0; while (frame < want && performance.now() - s0 < 12) { stepSim(); n++; }
+      if (frame >= want) exact = false;
+      if (n) stepMs = stepMs * 0.9 + ((performance.now() - s0) / n) * 0.1;
+      paused = audio.paused; acc = 0; wasPaused = paused;
+      render(1);
+      fpsN++; if (now - fpsT > 500) { fps = (fpsN * 1000) / (now - fpsT); fpsN = 0; fpsT = now; }
+      requestAnimationFrame(tick); return;
+    }
     if (!paused) {
       if (wasPaused) acc = DT;                                  // resume from the frozen pose, not from the one before it
-      acc += dt * speed * timeScale; let n = 0; const s0 = performance.now();
+      acc += dt * speed * (inPlay() ? timeScale : 1); let n = 0; const s0 = performance.now();   // the hands-on speed is the operator's, and stays out of the show
       while (acc >= DT && n < 8) { stepSim(); acc -= DT; n++; }
       if (acc > DT) acc = 0;
       if (n) stepMs = stepMs * 0.9 + ((performance.now() - s0) / n) * 0.1;
@@ -268,25 +300,91 @@ async function boot() {
   addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key, play = inPlay(), step = (e.shiftKey ? 0.1 : 1) * FPS;
-    if (k === ' ') { command('pause'); e.preventDefault(); }
+    const fwd = k === 'ArrowRight' || k === '.' || k === '>', back = k === 'ArrowLeft' || k === ',' || k === '<';
+    if (audio && directing() && (k === ' ' || fwd || back)) {       // the song is the transport
+      if (k === ' ') { if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
+      else { exact = true; audio.currentTime = clamp(audio.currentTime + ((fwd ? 1 : -1) * step) / FPS, 0, Math.max(0, director.duration - 0.05)); }
+      e.preventDefault();
+    }
+    else if (k === ' ') { command('pause'); e.preventDefault(); }
     else if (k === 'Escape') { help = false; ui.cancel(); }
-    else if (!play && (k === 'ArrowRight' || k === '.' || k === '>')) seekFrame(frame + step);
-    else if (!play && (k === 'ArrowLeft' || k === ',' || k === '<')) seekFrame(frame - step);
+    else if (!play && fwd) seekFrame(frame + step);
+    else if (!play && back) seekFrame(frame - step);
     else if (play && k.startsWith('Arrow')) { rig.orbit(k === 'ArrowLeft' ? 0.12 : k === 'ArrowRight' ? -0.12 : 0, k === 'ArrowUp' ? 0.08 : k === 'ArrowDown' ? -0.08 : 0); e.preventDefault(); }
     else if (play && k === '.') command('step');
     else if (KEYS[k]) command(KEYS[k]);
   });
 
+  // --- the music video: a song's analysis, optionally its engine track, and a director's script ---
+  // loadShow({ audioData, track, script }) compiles them and makes the result the show; each is a parsed object and
+  // any may be left out (the script alone plays silently; the analysis alone plays its own single lifecycle).
+  // It returns what was compiled: duration, cycles, how often each rule fired, warnings. A script that cannot be
+  // compiled throws, and the show that was playing stays.
+  const TL0 = { ...TL };
+  function loadShow(src) {
+    const next = src ? new MusicVideoDirector(src) : null;
+    if (inPlay()) { bus.setDriver(showDriver); rig.handsOff(); }
+    if (director) director.restore();
+    Object.assign(TL, TL0);
+    director = next; show = src ? { ...src } : null;
+    bus.setDriver(director); showDriver = bus.driver;
+    resize(); resetSim(); paused = !!audio || paused; render();
+    return director ? director.summary() : null;
+  }
+  // attachAudio(url | HTMLMediaElement | null): the show then follows this audio's clock instead of the display's
+  function attachAudio(a) {
+    if (audio) audio.pause();
+    audio = typeof a === 'string' ? Object.assign(new Audio(), { src: a, preload: 'auto' }) : a || null;
+    if (audio) { audio.addEventListener('seeking', () => { exact = true; }); audio.addEventListener('error', () => note('COULD NOT PLAY THAT AUDIO FILE')); paused = true; }
+    return audio;
+  }
+  // Files, however they arrive (the picker, a drop): audio or video is the sound; a JSON file is told apart by what
+  // is in it. What was already loaded is kept, so a new script can be dropped on a song that is playing.
+  async function openFiles(files) {
+    const src = { ...(show || {}) }; let sound = null, n = 0;
+    for (const f of files) {
+      if (/^(audio|video)\//.test(f.type) || /\.(mp3|wav|flac|ogg|opus|m4a|aac|mp4|webm)$/i.test(f.name)) { sound = f; continue; }
+      let j; try { j = JSON.parse(await f.text()); } catch { note('NOT JSON: ' + f.name); continue; }
+      if (j && j.curves && j.meta) src.audioData = j; else if (j && Array.isArray(j.frames)) src.track = j; else src.script = j;
+      n++;
+    }
+    try { if (n) { const s = loadShow(src); note(`SHOW LOADED: ${s.duration.toFixed(0)} S, ${s.cycles.length} CYCLE(S), ${s.cameraCues} CAMERA CUES` + (s.warnings.length ? `, ${s.warnings.length} WARNING(S) (SEE CONSOLE)` : '')); s.warnings.forEach((w) => console.warn('mv_script: ' + w)); } }
+    catch (e) { console.warn(e); note('SCRIPT ERROR: ' + e.message); return null; }
+    if (sound) { attachAudio(URL.createObjectURL(sound)); if (!n) note('AUDIO LOADED: SPACE TO PLAY'); }
+    return director ? director.summary() : null;
+  }
+  let noteText = '', noteUntil = 0;
+  function note(s) { noteText = String(s).toUpperCase(); noteUntil = performance.now() + 6000; }
+  const picker = Object.assign(document.createElement('input'), { type: 'file', multiple: true, accept: 'audio/*,video/mp4,.json,application/json' });
+  picker.addEventListener('change', () => { openFiles([...picker.files]); picker.value = ''; });
+  addEventListener('dragover', (e) => e.preventDefault());
+  addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer && e.dataTransfer.files.length) openFiles([...e.dataTransfer.files]); });
+
+  // an exact frame, for stepping and export: the transport stops there too, and nothing transient is on screen
+  function goTo(n) {
+    if (inPlay()) enterShow();
+    paused = true; noteUntil = 0; seekFrame(n);
+    if (audio) { audio.pause(); exact = true; audio.currentTime = frame / FPS; }
+    render(); return getStats();
+  }
+
   window.__dryer = {
     ready: true, TL, CHANNELS, bus,
-    stepFrame(i) { if (inPlay()) enterShow(); paused = true; seekFrame(i); render(); return getStats(); },   // deterministic: frame i is always the same picture
-    seek(t) { if (inPlay()) enterShow(); paused = true; seekFrame(t * FPS); render(); return getStats(); },
+    stepFrame(i) { return goTo(i); },                           // deterministic: frame i is always the same picture
+    seek(t) { return goTo(t * FPS); },
+    // the picture's character density for the frames that follow, whatever the script says: 1 is the stock grid, 0.25
+    // a quarter of the columns; null gives it back to the script. The framing does not move, and nothing is reset.
+    setGridDensity(d) { density = d > 0 ? +d : null; if (density > 1) ascii.resize(grid, atlas, Math.max(density, director ? director.maxDensity : 1)); render(); return getStats(); },
+    setHud(mode) { hudMode = ['full', 'clean', 'off'].includes(mode) ? mode : 'full'; document.getElementById('hud').style.display = hudMode === 'off' ? 'none' : ''; render(); return hudMode; },   // 'clean': no transport line or keys; 'off': the picture alone
     setSignals(obj) { bus.setSignals(obj); },
     getStats, text,
     // pose and velocity of one part's rigid body, by part name
     getBody(name) { const p = machine.byName[name]; if (!p || !p.body) return null; const x = p.body.translation(), v = p.body.linvel(); return { pos: [x.x, x.y, x.z], vel: [v.x, v.y, v.z], free: p.free, hand: p.hand, dynamic: p.body.isDynamic(), asleep: p.body.isSleeping() }; },
     bodyNames: () => physics.bodies.map((p) => p.name),
-    play() { paused = false; }, pause() { paused = true; },
+    play() { paused = false; if (audio && directing()) return audio.play(); }, pause() { paused = true; if (audio) audio.pause(); },
+    // --- the music video ---
+    loadShow, attachAudio, openFiles,                           // see below; loadShow(null) goes back to the stock 50 seconds
+    get director() { return director; },
     // --- hands-on, scriptable ---
     setMode(m) { if (m === 'show') enterShow(); else enterPlay(); return getStats(); },
     command,                                                    // 'blast' | 'explode' | 'reassemble' | 'drop' | 'reset' | 'gravity' | 'time' | 'dens+' | 'dens-' | 'frame' | 'labels' | 'show' | 'help' | 'pause' | 'step'
@@ -300,8 +398,16 @@ async function boot() {
   };
 
   resize();
+  if (hudMode === 'off') document.getElementById('hud').style.display = 'none';
+  // ?data=audio_data.json&script=mv_script.json&track=engine_track.json&audio=song.mp3 (any of them) opens the page on that show
+  const named = ['data', 'track', 'script', 'audio'].some((k) => params.get(k));
+  if (named) {
+    const get = async (k) => { const u = params.get(k); if (!u) return undefined; const r = await fetch(u); if (!r.ok) throw new Error(`${u}: ${r.status}`); return r.json(); };
+    try { const s = loadShow({ audioData: await get('data'), track: await get('track'), script: await get('script') }); s.warnings.forEach((w) => console.warn('mv_script: ' + w)); if (params.get('audio')) { attachAudio(params.get('audio')); note('SPACE TO PLAY'); } }
+    catch (e) { console.warn(e); note('COULD NOT LOAD THE SHOW: ' + e.message); }
+  }
   if (params.has('t')) { paused = true; seekFrame(+params.get('t') * FPS); }
-  else if (!params.has('show') && params.get('mode') !== 'show') {
+  else if (!named && !params.has('show') && params.get('mode') !== 'show') {
     enterPlay();
     const s = saved(); restore(s);
     // a chosen density comes back too, unless the URL sets one or the display has changed since

@@ -1,6 +1,6 @@
 // The Rapier world: floor, gravity, one rigid body and collider per part, stepped at a fixed 1/60 s.
 import RAPIER from '@dimforge/rapier3d-compat';
-import { DT } from '../core/timeline.js';
+import { DT, FPS } from '../core/timeline.js';
 import { clamp, lerp, sm, sh, TAU, mulberry32, quatFromRotVec, quatMul, quatRotate } from '../core/math.js';
 import { DIM } from '../parts/MeshFactory.js';
 import { Chassis } from './Chassis.js';
@@ -48,6 +48,7 @@ export class PhysicsWorld {
     this.rng = mulberry32(0x5eed);
     this.chassis.reset();
     this.sockOut = false; this.frame = 0; this.hold = null; this.byCollider = new Map();
+    this.lag = 0; this.tick = -1;   // how far the simulation clock is behind the song's, and the last rattle tick
 
     const floor = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, -1, 0));
     world.createCollider(R.ColliderDesc.cuboid(600, 1, 600).setRestitution(0.5).setFriction(0.7).setCollisionGroups(groups(G_FLOOR, 0xffff)), floor);
@@ -87,6 +88,16 @@ export class PhysicsWorld {
     cons.attachDoor(by.door);
     for (const n in AXLES) { const a = AXLES[n]; cons.attachAxle(by[n], a.to ? by[a.to] : null, a.ratio, a.gain, !!a.permanent); }
     this.blast = new BlastController(R, this.bodies, freeBody);
+  }
+
+  // Put the machine back together in one step, mid-song: every part at home, all 39 joints and every screw
+  // rebuilt, the blast controller idle. The world is rebuilt exactly as reset() builds it; what carries over is
+  // what belongs to the run rather than to the machine: the random stream, the clocks and the gravity setting.
+  // Parts that are not home yet snap there, so a `reassemble` a few seconds earlier makes it seamless.
+  rearm() {
+    const keep = { rng: this.rng, frame: this.frame, lag: this.lag, tick: this.tick };
+    this.reset(); Object.assign(this, keep);
+    return true;
   }
 
   // --- discrete events, called by the sequencer wiring ---
@@ -215,11 +226,27 @@ export class PhysicsWorld {
     b.applyImpulseAtPoint({ x: fx * m * DT, y: fy * m * DT, z: fz * m * DT }, { x: ax, y: ay, z: az }, true);
   }
 
-  step(bus) {
-    const c = this.chassis, frame = this.frame++;
+  // scale: simulation seconds per second of the show. 1 is normal, 0.15 a slow-motion blast, 0 a freeze frame
+  // (nothing moves, but events still land and the camera, which is not stepped here, keeps going), above 1 a
+  // fast-forward, taken in sub-steps no longer than a normal one. The same scales in the same order always give
+  // the same poses.
+  step(bus, scale = 1) {
+    const frame = this.frame++, n = Math.max(1, Math.ceil(scale - 1e-9)), dt = (DT * scale) / n;
+    this.lag += DT - DT * scale;
+    if (!(scale > 0)) { for (const p of this.bodies) this.remember(p); return; }
+    for (let i = 0; i < n; i++) {
+      // the simulation clock; while it has never been dilated it is exactly the song's, frame for frame
+      const t = this.lag === 0 ? bus.t : bus.t - this.lag - (n - 1 - i) * dt, tick = this.lag === 0 ? frame : Math.floor(t * FPS + 1e-6);
+      const rattle = tick !== this.tick && tick % 2 === 0; this.tick = tick;
+      this.advance(bus, dt, t, frame, rattle);
+    }
+  }
+  remember(p) { const t = p.body.translation(), r = p.body.rotation(), a = p.prev || (p.prev = new Float64Array(7)); a[0] = t.x; a[1] = t.y; a[2] = t.z; a[3] = r.x; a[4] = r.y; a[5] = r.z; a[6] = r.w; }
+  advance(bus, dt, t, frame, rattle) {
+    const c = this.chassis;
     // where everything was before this step, so a frame drawn between two steps can show the pose in between
-    for (const p of this.bodies) { const t = p.body.translation(), r = p.body.rotation(), a = p.prev || (p.prev = new Float64Array(7)); a[0] = t.x; a[1] = t.y; a[2] = t.z; a[3] = r.x; a[4] = r.y; a[5] = r.z; a[6] = r.w; }
-    c.update(bus, DT, this.rng, frame);
+    for (const p of this.bodies) this.remember(p);
+    c.update(bus, dt, this.rng, frame, t, rattle);
     if (c.active) {
       this.chassisBody.setNextKinematicTranslation({ x: c.pos[0], y: c.pos[1], z: c.pos[2] });
       this.chassisBody.setNextKinematicRotation({ x: c.quat[0], y: c.quat[1], z: c.quat[2], w: c.quat[3] });
@@ -233,10 +260,10 @@ export class PhysicsWorld {
         p.body.setNextKinematicRotation({ x: q[0], y: q[1], z: q[2], w: q[3] });
       }
     }
-    this.constraints.update(bus, c, this.rng, frame);
-    this.blast.update(DT, c);
+    this.constraints.update(bus, c, this.rng, frame, rattle, dt / DT);
+    this.blast.update(dt, c);
     this.settle(); this.pull();
-    this.world.step();
+    this.world.timestep = dt; this.world.step();
   }
 
   // --- read-outs ---

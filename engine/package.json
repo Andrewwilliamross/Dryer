@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "verify": "node scripts/verify.mjs",
+    "verify:mv": "node scripts/verify_mv.mjs",
     "video": "node scripts/render_video.mjs --out preview.mp4 --fps 60 --start-sec 16 --duration-sec 12"
   },
   "dependencies": {

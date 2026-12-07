@@ -1,9 +1,19 @@
 // Owns the WebGL renderer, the offscreen targets and the order of the passes described in AsciiShader.js.
+//
+// The character grid has a stock size, fixed by resize(), and a density that can be set every frame. At density d
+// a character is 1/d the stock size, so d = 1 is the stock picture, 0.25 a chunky one with a quarter of the
+// columns, 2 one with twice as many. Nothing is reallocated when it changes: the canvas keeps its size, the
+// passes run in a corner of targets that were made large enough once, and the scene is drawn for exactly as many
+// cells as the density asks for, so a coarse picture is a true low-resolution render (outlines one sample wide)
+// and not a blur of the fine one. The camera is left alone. Its frustum is only widened by the sliver the last
+// partial cells stick out past the canvas, about the centre of the picture, so a point in the scene lands on the
+// same canvas pixel at every density.
 import * as THREE from 'three';
 import { composeMaterial, cellMaterial, blitMaterial, depthOnlyMaterial } from './AsciiShader.js';
 
 export const LAYER = { MESH: 0, LINE: 1, GLASS: 2, PUFF: 3 };
 const NEAREST = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
+const CELL_PX_MIN = 3, CELL_PX_MAX = 96;   // width of a character on the canvas, in device pixels
 
 export class AsciiRenderer {
   constructor(canvas) {
@@ -18,35 +28,56 @@ export class AsciiRenderer {
     this.uCompose = { tShade: { value: null }, tGeom: { value: null }, tId: { value: null }, tOver: { value: null }, uSize: { value: new THREE.Vector2() },
       uFade: this.shared.uFade, uFillK: { value: 0.62 }, uGain: { value: 1 }, uFlash: { value: new THREE.Vector3() } };
     this.uCell = { tPic: { value: null }, uGA: { value: [] }, uGB: { value: [] }, uGC: { value: [] }, uSI: { value: [] }, uRamp: { value: [] } };
-    this.uBlit = { tCell: { value: null }, tAtlas: { value: null }, uCell: { value: new THREE.Vector2() } };
+    this.uBlit = { tCell: { value: null }, tAtlas: { value: null }, uCell: { value: new THREE.Vector2() }, uGrid: { value: new THREE.Vector2() }, uLattice: { value: new THREE.Vector4() } };
     this.mCompose = composeMaterial(this.uCompose); this.mBlit = blitMaterial(this.uBlit); this.mCell = null;
-    this.targets = [];
+    this.targets = []; this.proj = new THREE.Matrix4(); this.widen = new THREE.Matrix4();
   }
 
-  resize(grid, atlas) {
-    const { cols, rows, PW, PH } = grid; this.grid = grid;
+  // grid: the stock grid; atlas: its glyphs; maxDensity: the finest picture setDensity() will be asked for
+  resize(grid, atlas, maxDensity = 1) {
+    const { cols, rows } = grid; this.grid = grid; this.atlas = atlas;
+    this.W = cols * atlas.cwPx; this.H = rows * atlas.chPx;
+    const cap = Math.max(1, Math.min(maxDensity, atlas.cwPx / CELL_PX_MIN));
+    this.capCols = cap > 1 ? 2 * Math.ceil((cols * cap) / 2) + 2 : cols; this.capRows = cap > 1 ? 2 * Math.ceil((rows * cap) / 2) + 2 : rows;
+    const PW = this.capCols * 3, PH = this.capRows * 6;
     for (const t of this.targets) t.dispose();
     this.gRT = new THREE.WebGLRenderTarget(PW, PH, { ...NEAREST, count: 3, type: THREE.HalfFloatType, depthBuffer: true });
     this.overRT = new THREE.WebGLRenderTarget(PW, PH, { ...NEAREST, depthBuffer: true });
     this.picRT = new THREE.WebGLRenderTarget(PW, PH, { ...NEAREST, type: THREE.HalfFloatType, depthBuffer: false });
-    this.cellRT = new THREE.WebGLRenderTarget(cols, rows, { ...NEAREST, depthBuffer: false });
+    this.cellRT = new THREE.WebGLRenderTarget(this.capCols, this.capRows, { ...NEAREST, depthBuffer: false });
     this.targets = [this.gRT, this.overRT, this.picRT, this.cellRT];
-    this.gl.setSize(cols * atlas.cwPx, rows * atlas.chPx, false);
+    this.gl.setSize(this.W, this.H, false);
     const u = this.uCompose; u.tShade.value = this.gRT.textures[0]; u.tGeom.value = this.gRT.textures[1]; u.tId.value = this.gRT.textures[2];
-    u.tOver.value = this.overRT.texture; u.uSize.value.set(PW, PH);
-    const c = this.uCell, S = atlas.structIndex; c.tPic.value = this.picRT.texture;
-    c.uGA.value = S.map((g) => new THREE.Vector3(...atlas.vec[g].slice(0, 3))); c.uGB.value = S.map((g) => new THREE.Vector3(...atlas.vec[g].slice(3, 6)));
-    c.uGC.value = S.map((g) => new THREE.Vector3(...atlas.vec[g].slice(6, 9))); c.uSI.value = S.slice(); c.uRamp.value = atlas.rampIndex.slice();
-    if (!this.mCell) this.mCell = cellMaterial(c, S.length, atlas.rampIndex.length);
-    this.uBlit.tCell.value = this.cellRT.texture; this.uBlit.tAtlas.value = atlas.texture; this.uBlit.uCell.value.set(atlas.cwPx, atlas.chPx);
-    this.cellBuf = new Uint8Array(cols * rows * 4);
+    u.tOver.value = this.overRT.texture;
+    this.uCell.tPic.value = this.picRT.texture; this.uBlit.tCell.value = this.cellRT.texture;
+    this.cellBuf = new Uint8Array(this.capCols * this.capRows * 4);
+    this.setDensity(1);
+  }
+
+  // Choose the grid for the frames that follow. glyphs(px) returns the atlas for characters `px` device pixels wide
+  // (only asked for when the density is not the stock one). Returns the view: { cols, rows, cw, density, stock }.
+  setDensity(d, glyphs) {
+    const g = this.grid, a0 = this.atlas, cw = Math.min(CELL_PX_MAX, Math.max(CELL_PX_MIN, this.W / this.capCols, a0.cwPx / (d > 0 ? d : 1)));
+    if (!glyphs || Math.abs(cw - a0.cwPx) < 1e-6) return (this.view = { cols: g.cols, rows: g.rows, cw: a0.cwPx, ch: a0.chPx, sx: 1, sy: 1, density: 1, stock: true, atlas: a0 });
+    const ch = cw * 2, cols = Math.min(this.capCols, 2 * Math.ceil(this.W / cw / 2 - 1e-9)), rows = Math.min(this.capRows, 2 * Math.ceil(this.H / ch / 2 - 1e-9));
+    return (this.view = { cols, rows, cw, ch, sx: (cols * cw) / this.W, sy: (rows * ch) / this.H, density: a0.cwPx / cw, stock: false, atlas: glyphs(Math.max(CELL_PX_MIN, Math.round(cw))) });
   }
 
   fullscreen(material, target) { this.quad.material = material; this.gl.setRenderTarget(target); this.gl.render(this.quadScene, this.quadCam); }
 
-  // frame: { fillK, gain, flash: [x, y, strength] in samples from the top-left, fadeA, fadeB, light: world-space unit vector }
+  // frame: { fillK, gain, flash: [x, y, strength] in stock samples from the top-left, fadeA, fadeB, light: world-space unit vector }
   render(scene, camera, frame) {
-    const r = this.gl, s = this.shared;
+    const r = this.gl, s = this.shared, v = this.view, PW = v.cols * 3, PH = v.rows * 6, at = v.atlas;
+    for (const t of [this.gRT, this.overRT, this.picRT]) { t.viewport.set(0, 0, PW, PH); t.scissor.set(0, 0, PW, PH); t.scissorTest = true; }
+    this.cellRT.viewport.set(0, 0, v.cols, v.rows); this.cellRT.scissor.set(0, 0, v.cols, v.rows); this.cellRT.scissorTest = true;
+    if (at.uniforms === undefined) { const S = at.structIndex, V = (a, b) => S.map((g) => new THREE.Vector3(...at.vec[g].slice(a, b))); at.uniforms = { uGA: V(0, 3), uGB: V(3, 6), uGC: V(6, 9), uSI: S.slice(), uRamp: at.rampIndex.slice() }; }
+    const c = this.uCell; for (const k in at.uniforms) c[k].value = at.uniforms[k];
+    if (!this.mCell) this.mCell = cellMaterial(c, at.structIndex.length, at.rampIndex.length);
+    const b = this.uBlit; b.tAtlas.value = at.texture; b.uCell.value.set(at.cwPx, at.chPx); b.uGrid.value.set(v.cols, v.rows);
+    b.uLattice.value.set((this.W - v.cols * v.cw) / 2, (this.H - v.rows * v.ch) / 2, v.stock ? 0 : v.cw, v.ch);
+    // the same camera at every density: only the edges of the frustum move out to the edge of the last cells
+    this.proj.copy(camera.projectionMatrix);
+    if (!v.stock) { camera.projectionMatrix.premultiply(this.widen.makeScale(1 / v.sx, 1 / v.sy, 1)); camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert(); }
     s.uLight.value.set(...frame.light).transformDirection(camera.matrixWorldInverse);
     s.uFade.value.set(frame.fadeA, frame.fadeB);
     // 1. scene: shading, normals + depth, ids
@@ -56,16 +87,18 @@ export class AsciiRenderer {
     r.autoClear = false;
     for (const l of [LAYER.LINE, LAYER.GLASS, LAYER.PUFF]) { camera.layers.set(l); r.render(scene, camera); }
     r.autoClear = true;
+    camera.projectionMatrix.copy(this.proj); camera.projectionMatrixInverse.copy(this.proj).invert();
     // 3. compose -> 4. cells -> 5. glyphs
-    const u = this.uCompose; u.uFillK.value = frame.fillK; u.uGain.value = frame.gain; u.uFlash.value.set(frame.flash[0], this.grid.PH - frame.flash[1], frame.flash[2]);
+    const u = this.uCompose, k = this.atlas.cwPx / v.cw, g = this.grid; u.uSize.value.set(PW, PH); u.uFillK.value = frame.fillK; u.uGain.value = frame.gain;
+    u.uFlash.value.set((frame.flash[0] - g.PW / 2) * k + PW / 2, PH / 2 - (frame.flash[1] - g.PH / 2) * k, frame.flash[2]);
     this.fullscreen(this.mCompose, this.picRT);
     this.fullscreen(this.mCell, this.cellRT);
     this.fullscreen(this.mBlit, null);
   }
 
-  // glyph index and brightness of every cell, top row first (for tests and text export)
+  // glyph index and brightness of every cell of the current view, top row first (for tests and text export)
   readCells() {
-    const { cols, rows } = this.grid, b = this.cellBuf, out = { ch: new Uint8Array(cols * rows), g: new Uint8Array(cols * rows) };
+    const { cols, rows } = this.view, b = this.cellBuf, out = { cols, rows, ch: new Uint8Array(cols * rows), g: new Uint8Array(cols * rows) };
     this.gl.readRenderTargetPixels(this.cellRT, 0, 0, cols, rows, b);
     for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) { const i = ((rows - 1 - y) * cols + x) * 4; out.ch[y * cols + x] = b[i]; out.g[y * cols + x] = b[i + 1]; }
     return out;

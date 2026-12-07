@@ -139,7 +139,7 @@ export class HudOverlay {
     // the operator's buttons take the bottom rows; the timeline of the scripted run takes one
     const lines = play ? this.pack(ui.bar) : null, nb = play ? Math.max(2, lines.length) : 1, base = rows - nb;
     // percussion and the last moments before the blast scramble the read-outs
-    const pr = pre ? 0.3 * sm(0.86, 1, s) + 0.3 * v.snare * Math.max(v.other_perc, 0.4) : 0, fr = Math.floor(t * 20);
+    const pr = (pre ? 0.3 * sm(0.86, 1, s) + 0.3 * v.snare * Math.max(v.other_perc, 0.4) : 0) + (state.glitch || 0), fr = Math.floor(t * 20);
     const glitch = (str) => { if (pr <= 0) return str; let o = ''; for (let i = 0; i < str.length; i++) o += hash(fr * 3.1 + i * 7.7 + str.length) < pr && str[i] !== ' ' ? String.fromCharCode(33 + Math.floor(hash(fr + i * 3.3) * 93)) : str[i]; return o; };
     this.band(0); this.band(1); for (let y = base; y < rows; y++) this.band(y); if (pre && t >= TL.T_RUN) this.band(2);
     this.put(1, 0, big ? 'TUMBLE DRYER / GAS / 7.4 CU.FT / FRONT LOAD' : 'GAS TUMBLE DRYER', G);
@@ -172,8 +172,11 @@ export class HudOverlay {
     } else {
       // timeline, with the keys beside it
       const keys = ui ? ui.bar : null, kw = keys ? keys.reduce((n, it) => n + it.reduce((m, sg) => m + sg.t.length, 0) + 2, 0) : 0;
-      const side = (state.paused ? 'PAUSED  ' : '') + 'SPACE PAUSE  </> SCRUB', room = big ? side.length + kw + (state.paused ? 4 : 12) : 4;
-      const n = cols - room, pos = Math.floor((t / TL.T_END) * n), marks = [TL.T_RUN, TL.T_FAIL, TL.T_BOOM, TL.T_LAB, TL.T_TOUR, TL.T_RE].map((x) => Math.floor((x / TL.T_END) * n));
+      // with a song loaded the bar is the song, ticked where the machine blows and where it is whole again
+      const song = state.song, end = song ? song.dur : TL.T_END, clock = (x) => Math.floor(x / 60) + ':' + pad(Math.floor(x % 60), 2);
+      const side = state.clean ? (song ? clock(t) + ' / ' + clock(end) : '') : (state.paused ? 'PAUSED  ' : '') + (song ? clock(t) + ' / ' + clock(end) + (song.scale !== 1 ? '  TIME x' + song.scale.toFixed(2) : '') + (song.behind > 30 ? '  SYNCING' : '') + '  SPACE ' + (song.audio ? 'PLAY' : 'PAUSE') + '  </> SCRUB' : 'SPACE PAUSE  </> SCRUB');
+      const room = big ? side.length + kw + (state.paused ? 4 : 12) : 4;
+      const n = cols - room, pos = Math.floor((t / end) * n), marks = (song ? song.marks : [TL.T_RUN, TL.T_FAIL, TL.T_BOOM, TL.T_LAB, TL.T_TOUR, TL.T_RE]).map((x) => Math.floor((x / end) * n));
       let tl = ''; for (let i = 0; i < n; i++) tl += i === pos ? '>' : marks.includes(i) ? '|' : i < pos ? '=' : '.';
       this.put(1, rows - 1, '[' + tl + ']', D);
       if (big) { this.putR(cols - 2 - kw, rows - 1, side, 90); if (keys) this.row(keys, cols - kw, rows - 1, ui.over); }

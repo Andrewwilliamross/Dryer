@@ -7,12 +7,14 @@ A gas tumble dryer, drawn as greyscale ASCII, that you can walk around, take apa
 - **WebGL ASCII post-process**: depth + normal + part-id edge detection, halos, glyph shape matching, all in GLSL.
 - **Hands on**: a free orbit camera, every part pickable under the cursor, parts pulled off their mounts and carried and thrown with a spring to the pointer.
 - **SignalBus**: every physical and visual parameter is driven through one interface, with a hands-on driver (the default) and a driver that plays the whole 50-second lifecycle from the clock.
+- **Music video director**: a declarative script compiled against a song's analysis into camera moves, slow motion and freezes, repeated blasts and reassemblies, and a character grid that changes size without the framing moving; played locked to the audio in the page, or exported as an MP4 with the song muxed in.
 
 ```
 npm install
 npm run dev        # http://localhost:5173
 npm run build      # production build in dist/
 npm run verify     # end-to-end checks against dist/ (needs Playwright + Chromium)
+npm run verify:mv -- --audio-data audio_data.json   # the music-video layer, against a song's analysis
 npm run video      # preview.mp4: 12 s at 60 fps from t=16 s (needs Playwright + ffmpeg)
 ```
 
@@ -50,6 +52,131 @@ Your setup is kept when the page reloads: where the camera is, gravity, speed, d
 
 URL options: `?cols=360` or `?cell=4` (character width in device pixels) set the density, `?dpr=1` overrides the device pixel ratio, `?speed=0.5` scales time, `?fresh` ignores the kept setup.
 
+## The music video
+
+Give the show a song and it becomes a music video: a director's script (`mv_script.json`) compiled against the song's analysis (`audio_data.json` from `../dryer-audio-encoder`) into camera moves, slow motion, freezes, any number of build-up → blast → reassembly cycles, and a character grid that breathes with the music. The pictures are still a pure function of the frame number, so `stepFrame(i)` and `seek(t)` address a music video exactly as they address the stock show.
+
+Three ways to load one:
+
+- **Drop the files on the page**, or press `O` and pick them: the audio (anything the browser plays), `audio_data.json`, and optionally `mv_script.json` and an `--engine-track` file. They are told apart by what is in them, and a new script can be dropped on a song that is already loaded.
+- **Name them in the URL**: `?data=demo/local/audio_data.json&script=demo/mv_script.json&audio=demo/local/song.mp3` (files under `public/` are served by `npm run dev` and copied into `dist/`; `public/demo/local/` is ignored by git, for songs and their analyses).
+- **From code**: `__dryer.loadShow({ audioData, track, script })` with parsed objects, then `__dryer.attachAudio(url)`. `loadShow` returns what was compiled (duration, cycles, how often each rule fired, warnings) and throws on a script it cannot compile; `loadShow(null)` goes back to the stock 50 seconds.
+
+With audio attached, the song is the only clock: every display frame the picture is stepped to frame `round(audio.currentTime * 60)`, so it cannot drift. `SPACE` plays and pauses the song, `<` `>` scrub it a second at a time (a tenth with shift). A scrub backward replays the show from the top, a few milliseconds' worth per display frame, and says `SYNCING` in the bottom line while it catches up.
+
+Any part may be left out. The analysis alone plays its own single lifecycle on its own phases; a script alone plays silently; an engine track alone plays as `loadTrack` would play it, but through the director. In every case all nine channels hold a value on every frame and nothing falls back to the 50-second default curves.
+
+### mv_script.json
+
+`public/demo/mv_script.json` is a worked example: a close-up opening, a slow-motion blast with a full orbit and a two-second freeze, a vocal-triggered rule, three rearms, five more blasts, a pile dropped on the floor, an exploded view formed without a blast, and a character grid that pulses, ramps and oscillates.
+
+```json
+{
+  "version": 1,
+  "title": "…",
+  "phases":  { "T_RUN": 3.0 },
+  "markers": { "drop2": "section:drop:1" },
+  "events":  [ { "at": "bar:9", "type": "blast" }, { "at": "bar:24", "type": "reassemble" }, { "at": "bar:28", "type": "rearm" } ],
+  "camera":  [ { "start": "bar:9", "end": "bar:9 + 7.5", "from": "debris", "to": { "preset": "debris", "yaw": "+6.2832" }, "ease": "inout" } ],
+  "tracks":  { "timeScale": { "keys": [ … ] }, "asciiDensity": { "keys": [ … ], "lfo": [ … ], "mod": [ … ] } },
+  "rules":   [ { "range": [11.0, 30.0],
+                 "trigger": { "source": "curves.vocals", "edge": "rising", "threshold": 0.45, "cooldown": 0.6 },
+                 "action":  { "type": "camera_orbit_kick", "dyaw": 0.6, "blast": false } } ],
+  "mods":    { "sway": { "amount": 0.05 }, "shimmer": false }
+}
+```
+
+**Times** can be written anywhere a time is wanted as:
+
+| form | meaning |
+| --- | --- |
+| `12.5`, `"1:02.5"` | seconds, minutes:seconds |
+| `"T_BOOM"`, `"T_RE"`, … | a phase of the analysis (or of `phases` in the script, which overrides it) |
+| `"bar:8"`, `"beat:32"` | a downbeat or a beat of the analysis's grid, counted from 0; fractions are allowed (`"bar:8.5"`) |
+| `"section:drop"`, `"section:drop:1"`, `"section:3"` | the start of a section: the first with that label, its second occurrence, or by position |
+| `"start"`, `"end"`, a name from `markers` | |
+| any of them `+` / `-` an offset | `"T_BOOM - 1.5"` (seconds), `"bar:16 + 2b"` (beats), `"end - 1bar"` |
+
+Marker names are letters, digits and underscores.
+
+**`events`** are the lifecycle, and are explicit: `latch`, `sock`, `blast`, `form` (the exploded view without a blast), `drop` (let the exploded view fall), `reassemble` (springs carry every part home, which takes about five seconds), `rearm`, `spark` (`n`), `screw`, `fault` (`label`). Leave `events` out, or write `"events": "phases"`, for the analysis's own single lifecycle.
+
+`rearm` is what makes more than one cycle possible. It puts the machine back in one frame: every part at home, all 39 joints and 24 screws rebuilt, the blast controller idle, the fault log wiped. Parts that are not home yet snap there, so put a `reassemble` a few seconds earlier for a seamless return (`{ "type": "rearm", "reassemble": 5 }` schedules it for you), or put the `rearm` on a camera cut. Each cycle then has its own wear: `stress` climbs slowly to the cycle's failure point, accelerates to exactly 1 at its blast, and is let go as the machine is reassembled, so screws pop and the cabinet rattles and bulges ahead of every blast. The phase timestamps in `TL` are moved to whichever cycle the song is in, which is what keeps the HUD, the effects and the stock camera in step. A `blast` while the machine is already apart kicks the parts out again.
+
+**`camera`** is a list of cues. Each takes the camera `to` a pose, from where it was (or from `from`), between `start` and `end`; a cue with no `end` is a cut. The pose is held, turning at `orbitSpeed` radians a second if given, until the next cue starts.
+
+| a pose is | |
+| --- | --- |
+| a preset name | `asm`, `exp`, `home` (the engine's stock framings), `closeup_drum`, `closeup_door`, `closeup_panel`, `hero`, `low_angle`, `top_down`, `side`, `rear`, `wide`, `debris` |
+| `{ preset?, tg?, D?, fit?, zoom?, yaw?, pitch?, k? }` | what is left out is kept from the pose before; `fit` is the radius of the sphere that fills the short side of the picture, so a framing survives a change of window; `zoom` divides the distance; a number written as a signed string is relative (`"yaw": "+6.2832"` is one full orbit) |
+| `"auto"` | the engine's own lifecycle camera, for the cycle the song is in |
+
+An absolute heading is reached the short way round; only a relative one turns the long way. `ease` is `linear`, `smooth` (the default), `in`, `out`, `inout` or `step`. The camera at a given time is computed from that time alone, so seeking backward leaves nothing behind. With no `camera` at all the stock lifecycle camera plays.
+
+**`tracks`** are `timeScale`, `asciiDensity` and, if you want to draw the wear yourself, `stress`. Each is a number, a list of keys, or `{ keys, lfo, mod }`:
+
+- `keys`: `{ "t", "v", "ease" }`; the ease shapes the move that arrives at the key.
+- `lfo`: `{ "range": [a, b], "period": "2bar", "min": 0.4, "max": 1, "phase": 0, "fade": 0.5 }`, a cosine between `min` and `max`, faded in and out at the ends of its range.
+- `mod`: `{ "source": "curves.kick_transient", "amount": -0.28, "range": [a, b] }`, any signal of the analysis added on top.
+
+`timeScale` is simulation seconds per second of the song: `1` normal, `0.15` a slow-motion blast, `0` a freeze frame, above 1 a fast-forward (up to 4, taken in sub-steps). Only the physics and the particles are slowed. The camera, the shaders and the song run on, which is what lets the camera orbit parts that hang still in the air. The blast's white flash fades on the song's clock too.
+
+`asciiDensity` is the fineness of the character grid relative to the page's own: `1` is the stock grid, `0.25` a chunky one with a quarter of the columns, above 1 finer (down to characters 3 device pixels wide). It can change on every frame. Nothing is resized or reset when it does, and the framing does not move (see *Picture pipeline*).
+
+**`rules`** bind something in the music to an action, inside a time range. They are resolved against the analysis when the script is compiled, so what they will do is known before the first frame: `loadShow` reports how often each fired, and warns about one that never does.
+
+| trigger `source` | fires |
+| --- | --- |
+| `curves.*`, `tag_curves.*`, `channels.*` | when the signal crosses `threshold` (default 0.5) on a `rising` (default), `falling` or `both` edge, re-arming once it has moved `hysteresis` (0.05) back past it |
+| `novelty_events` | on each event that passes `labels`, `bands`, `min_intensity`, `min_confidence` |
+| `grid.beats`, `grid.downbeats` | on every `every`-th one, starting at `offset` |
+
+Any trigger also takes `cooldown` (seconds, `"2b"`, `"1bar"`), `max`, `delay`, `quantize` (`"beat"` or `"bar"`), and `when: { source, min, max }` to fire only while another signal is in a range.
+
+| action `type` | parameters |
+| --- | --- |
+| any event type above | as in `events` |
+| `camera_cut` | `to` (a pose, relative to the scripted camera at that moment) or `shots` (a list, taken in turn); `hold` (how long before the scripted camera returns; default: until its next cue); `orbitSpeed` |
+| `camera_orbit_kick` | `dyaw`, `dpitch`, `zoom`, `dur` (0.4 s), `alternate` (left, right, left…), `decay` (ease back over this long; default: stay until the next cue), `scale_by_intensity` |
+| `time_scale_dip` | `to`, `attack`, `hold`, `release` |
+| `density_pulse` | `to` (a density) or `amount` (a factor), `attack`, `hold`, `release` |
+
+Any action may add `"blast": true` to fire a blast with it.
+
+**`mods`** are the small things the extended curves do without being asked, each tunable (`{ "source", "amount" }`) or switched off with `false`:
+
+| mod | default source | does |
+| --- | --- | --- |
+| `gain` | `curves.onset_flux` | picture gain flickers with spectral flux |
+| `bloom` | `tag_curves.riser` | exposure climbs with a riser |
+| `fill` | `tag_curves.harmonic` | more ink in the faces while harmony sustains |
+| `glitch` | `curves.snare_transient` | HUD read-outs scramble |
+| `sway` | `curves.pitch_norm`, gated by `curves.pitch_confidence` | the orbit leans with the melody |
+| `shake` | `curves.kick_transient` | extra camera shake |
+| `shimmer` | `curves.hihat` | character density flutter (amount 0 unless set) |
+| `sparks` | `curves.snare_transient` | arcs from the machine while it is whole and worn |
+| `faults` | `novelty_events` | events that stand out become lines in the fault log |
+
+**`channels`** re-feeds any of the nine bus channels from any signal: `{ "kick": { "source": "curves.kick", "gain": 1, "bias": 0 } }`. Without it they are shaped as the encoder's engine track shapes them, cycle by cycle: kicks and sparks grow with wear, the drum never stops once running, the freed drum coasts on the bass and stops for reassembly.
+
+### Exporting it
+
+```bash
+node scripts/render_video.mjs --out mv.mp4 --audio song.mp4 --audio-data audio_data.json --script public/demo/mv_script.json
+node scripts/render_video.mjs --out boom.mp4 --audio song.mp4 --audio-data audio_data.json --script public/demo/mv_script.json --around-boom 14
+```
+
+| option | |
+| --- | --- |
+| `--audio-data FILE`, `--track FILE`, `--script FILE` | the show, as above |
+| `--audio FILE` | muxed into the MP4 as AAC, cut to the same window as the pictures (`--start-sec`, `--duration-sec`) and padded with silence if it runs out first |
+| `--around-boom SEC` | a SEC-second window centred on the climax blast; `--boom N` picks the Nth blast of the show instead (0 is the first) |
+| `--hud full\|clean\|off` | the HUD as on the page, without the transport line and keys (the default for a show), or none |
+| `--gpu` | draw on this machine's GPU rather than the software rasteriser: several times faster, the same to the eye, not guaranteed bit-identical across machines |
+| `--out --fps --start-sec --duration-sec --width --height --scale --crf --signals` | as before |
+
+The export enters show mode, loads the show, seeks to 0 and then steps, so nothing of a hands-on session or a stored setup can reach it. `npm run verify:mv -- --audio-data audio_data.json [--audio song.mp3]` checks the whole layer against the build: determinism across repeated runs and backward seeks, bullet time, rearm, the framing at every density, and playback locked to the audio's clock.
+
 ## Layout
 
 ```
@@ -71,6 +198,7 @@ src/
   sequencer/
     SignalBus.js          channels, triggers, TimelineDriver (the show) and TrackDriver (pre-computed data)
     SandboxDriver.js      the hands-on driver: wear as a dial, blast / exploded view / reassembly as commands
+    MusicVideoDirector.js mv_script.json + audio_data.json -> channels, events, cycles, time scale, density, camera
     CameraRig.js          keyframed camera, the free camera and its home view, framing maths, shake and sway hooks
   interact/
     Interaction.js        pointer, wheel and touch: orbit / pan / zoom, picking by ray cast, dragging parts, HUD buttons
@@ -82,8 +210,11 @@ src/
     Effects.js            sparks, smoke, fireball, shock ring, floor scorch, the tether to a held part
     HudOverlay.js         2D canvas: telemetry, fault log, timeline, callouts, tags, buttons, help
 scripts/
-  render_video.mjs        deterministic MP4 export
+  render_video.mjs        deterministic MP4 export, with the song muxed in
   verify.mjs              end-to-end checks
+  verify_mv.mjs           checks of the music-video layer
+public/demo/
+  mv_script.json          a worked example of a director's script
 ```
 
 ## How the physics is arranged
@@ -131,7 +262,9 @@ Mounted parts collide with nothing because they start nested inside one another,
 | `stress` | wear: joint load, cabinet gap, heat, how close to failure |
 | `phase` | read-only, 0..5 |
 
-Triggers: `triggerSpark(n)`, `popScrew()`, `triggerBlast()`, `pushFault(label)`, `breakLatch()`, `ejectSock()`, `reassemble()`.
+Triggers: `triggerSpark(n)`, `popScrew()`, `triggerBlast()`, `pushFault(label)`, `breakLatch()`, `ejectSock()`, `reassemble()`, and `fire('form')`, `fire('drop')`, `fire('rearm')` for the exploded view without a blast, the exploded view let fall, and the machine whole again mid-song (every joint and screw rebuilt; a track's `events` can carry these too).
+
+A driver may also have `timeScale(frame)`: simulation seconds per second of the show for that frame (1 if it has none). The bus publishes it as `bus.timeScale`, and the physics and the particles step by it; see *The music video*.
 
 A track handed to `loadTrack` can carry the same triggers as `events`, each `{ t, type }` with `type` one of `spark` (with `n`), `screw`, `latch`, `sock`, `blast`, `reassemble` and `fault` (with `label`, which goes through `pushFault` into the HUD's log); a track with events of its own silences the default lifecycle's. Its `phases` retime the whole lifecycle, `T_END` (the length of the loop) included. Retiming changes when the stress arrives, not how much each screw can take: that is settled when the machine is built. `../dryer-audio-encoder` writes such a track from a song (`--engine-track`).
 
@@ -158,6 +291,8 @@ window.__dryer = {
   setMode('play' | 'show'), command(name), setWear(0..1), setDensity(cellPx), advance(n),
   camera: { get(), set({ tg, D, yaw, pitch }), orbit(dyaw, dpitch), pan(dx, dy), dolly(f), frame('home' | 'exp' | 'asm') },
   pick(clientX, clientY), grab(partName, pull), drag([x, y, z]), release(),
+  loadShow({ audioData, track, script } | null), attachAudio(url | element | null), openFiles(files), director,
+  setGridDensity(d | null), setHud('full' | 'clean' | 'off'),
 }
 ```
 
@@ -173,11 +308,13 @@ window.__dryer = {
 
 The canvas is drawn at the display's own pixel ratio, so glyphs are not resampled. On a high-density display the default cell is 0.6 of the stock one (about 3 CSS pixels wide), and `-` / `+` move it between 12 and 1.5 CSS pixels. The HUD is a 2D canvas on a grid of its own: one HUD cell is a whole number of picture cells, chosen so the read-outs stay near the stock size however fine the picture is (and at least two on a phone, so the buttons can be hit with a finger). `text()` returns the picture's cells, with the HUD's on top when the two grids coincide.
 
+**Density without a resize.** `setGridDensity(d)`, or a script's `asciiDensity` track, changes the number of cells from one frame to the next. The canvas keeps its size and the render targets are made once, large enough for the finest density asked for; the passes run in a corner of them. At density `d` a character is `1/d` of the stock size, not necessarily a whole number of pixels, on a lattice that grows and shrinks about the centre of the picture; the scene is drawn for exactly that many cells, so a coarse picture is a true low-resolution render with outlines one sample wide, not a blur of the fine one. The camera is never touched: its frustum is only widened by the sliver the outermost cells stick out past the canvas, so a point in the scene lands on the same canvas pixel at every density. Glyphs come from an atlas drawn at the nearest whole size and stretched the last few percent. At the stock density the path is the original one, texel for texel.
+
 Between physics steps the picture shows the pose part-way from the previous step to the last one, which is what makes slow motion and high-refresh displays smooth. A paused or stepped frame shows the state after the last step exactly.
 
 ## Differences from the single-file reference
 
 - The reference is a closed-form function of time; this is a simulation, so the blast and the screws never fall quite the same way as in the reference (they do fall the same way on every run of the show).
-- The reference slowed time for two seconds after the blast. The show here does not: physics always steps at 1/60 s. Slow motion is the operator's (`T`).
+- The reference slowed time for two seconds after the blast. The stock show here does not: its physics always steps at 1/60 s. Slow motion is the operator's (`T`, hands-on only, and it never reaches the show) or a director's script's (`timeScale`).
 - The reference has 60 parts, not about 70; all 60 are ported.
 - The reference is not interactive.

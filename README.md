@@ -46,3 +46,11 @@ npm run video      # preview.mp4, 12 s at 60 fps (needs Playwright + ffmpeg)
 ```
 
 Drag to orbit (alt-drag orbits even over a part), scroll to zoom, drag a part to pull it off. `B` blast, `E` exploded view, `X` drop it on the floor, `A` reassemble, `[` `]` wear, `-` `+` character density, `P` the scripted sequence, `H` the full list.
+
+With a song, the scripted sequence becomes a music video. Drop the audio, its `audio_data.json` and a director's script (`engine/public/demo/mv_script.json` is one) on the page, or press `O`; `SPACE` then plays the song and the picture stays locked to it. The script sets the camera, slows and freezes time, blows the machine up and puts it back together as often as the song wants, and changes the size of the characters, by the clock or by rules on anything in the analysis. To export it with the song muxed in:
+
+```
+node scripts/render_video.mjs --out mv.mp4 --audio song.mp4 --audio-data audio_data.json --script public/demo/mv_script.json
+```
+
+See `engine/README.md`, *The music video*.

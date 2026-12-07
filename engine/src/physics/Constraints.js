@@ -77,7 +77,8 @@ export class Constraints {
     return true;
   }
 
-  update(bus, chassis, rng, frame) {
+  // rate: this step as a fraction of a normal one (1 unless the physics is being slowed or sped up)
+  update(bus, chassis, rng, frame, rattle = frame % 2 === 0, rate = 1) {
     const v = bus.values, s = v.stress;
     // motors
     for (const a of this.axles) if (a.alive) a.joint.configureMotorVelocity((a.ratio.motor ? chassis.motorW : chassis.drumW) * a.ratio.k, a.gain);
@@ -85,9 +86,9 @@ export class Constraints {
     // screws: load against strength, plus a chance per frame from the percussion channels
     const load = s + 0.06 * v.kick;
     for (const c of this.screws) if (c.alive && load > c.strength) this.popScrew(chassis, rng, c);
-    if (s > 0.15 && rng() < 0.03 * v.snare * Math.max(0.3, v.other_perc)) this.popScrew(chassis, rng);
+    if (s > 0.15 && rng() < 0.03 * rate * v.snare * Math.max(0.3, v.other_perc)) this.popScrew(chassis, rng);
     // panels: the cabinet gaps and rattles as stress rises, then bulges just before it lets go
-    if (frame % 2 === 0) {
+    if (rattle) {
       for (const c of this.fixed) {
         if (!c.alive) continue;
         const p = c.part, g = p.loose * (0.9 * Math.pow(s, 5) * (0.55 + 0.45 * rng()) + 1.7 * sm(0.93, 1, s));

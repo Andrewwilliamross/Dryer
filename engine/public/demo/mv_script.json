@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "title": "VOGUE / dryer demo",
+  "notes": "Written for Dryer_Vogue-audiosample (129 BPM, 188 s) but anchored on bars, sections and phases, so it compiles against any audio_data.json. Bars and beats count from 0.",
+
+  "phases": { "T_RUN": 3.0 },
+
+  "events": [
+    { "at": "bar:9",   "type": "blast" },
+    { "at": "bar:24",  "type": "reassemble" },
+    { "at": "bar:28",  "type": "rearm" },
+
+    { "at": "bar:30",  "type": "latch" },
+    { "at": "bar:33",  "type": "blast" },
+    { "at": "bar:44",  "type": "drop" },
+    { "at": "bar:46",  "type": "reassemble" },
+    { "at": "bar:49",  "type": "rearm" },
+
+    { "at": "bar:51",  "type": "form" },
+    { "at": "bar:53",  "type": "reassemble" },
+    { "at": "bar:55",  "type": "rearm" },
+
+    { "at": "T_LATCH", "type": "latch" },
+    { "at": "T_SOCK",  "type": "sock" },
+    { "at": "T_BOOM",  "type": "blast" },
+    { "at": "T_RE",    "type": "reassemble" }
+  ],
+
+  "camera": [
+    { "start": 0, "end": "T_RUN + 6", "from": { "preset": "closeup_drum", "zoom": 0.8 }, "to": { "preset": "closeup_drum", "zoom": 1.2, "yaw": "+0.3" }, "ease": "inout" },
+    { "start": "T_RUN + 6", "to": "closeup_panel", "orbitSpeed": 0.06 },
+    { "start": "bar:7", "end": "bar:9 - 0.3", "to": "hero", "ease": "inout" },
+
+    { "start": "bar:9", "end": "bar:9 + 7.5", "from": "debris", "to": { "preset": "debris", "yaw": "+6.2832", "pitch": 0.42 }, "ease": "inout" },
+    { "start": "bar:14", "end": "bar:16", "to": "exp" },
+    { "start": "bar:24", "end": "bar:27", "to": "hero", "ease": "inout" },
+
+    { "start": "bar:28", "to": "low_angle", "orbitSpeed": 0.12 },
+    { "start": "bar:33", "end": "bar:34.5", "to": { "preset": "low_angle", "zoom": 0.42, "yaw": "+0.5" }, "ease": "out" },
+    { "start": "bar:35", "end": "bar:38", "to": { "preset": "side", "fit": 70 }, "orbitSpeed": 0.1 },
+    { "start": "bar:44", "to": { "preset": "top_down", "fit": 85 } },
+    { "start": "bar:46", "end": "bar:48.5", "to": "hero", "ease": "inout" },
+
+    { "start": "bar:49", "end": "bar:51", "to": "asm" },
+    { "start": "bar:51", "end": "bar:52.5", "to": "exp" },
+    { "start": "bar:53", "end": "bar:55", "to": "asm" },
+
+    { "start": "bar:55", "end": "bar:60", "from": "closeup_door", "to": { "preset": "closeup_door", "yaw": "-0.6" } },
+    { "start": "bar:60", "end": "T_FAIL", "from": "rear", "to": { "preset": "rear", "yaw": "+1.3" } },
+    { "start": "T_FAIL", "end": "T_LATCH - 0.4", "from": "closeup_panel", "to": "hero", "ease": "inout" },
+    { "start": "T_LATCH - 0.4", "to": "closeup_door" },
+    { "start": "T_SOCK - 0.4", "to": { "preset": "closeup_drum", "zoom": 0.6 } },
+    { "start": "T_SOCK + 1.6", "end": "T_BOOM - 0.2", "to": "hero", "ease": "in" },
+
+    { "start": "T_BOOM", "end": "T_BOOM + 10", "from": "debris", "to": { "preset": "debris", "yaw": "+6.2832", "pitch": 0.5 }, "ease": "inout" },
+    { "start": "T_BOOM + 10", "end": "T_BOOM + 13", "to": "exp" },
+    { "start": "T_RE - 9", "end": "T_RE - 5", "to": "exp" },
+    { "start": "T_RE", "end": "T_RE + 4", "to": "asm", "ease": "inout" },
+    { "start": "T_RE + 4", "end": "end", "to": { "preset": "asm", "zoom": 0.72 } }
+  ],
+
+  "tracks": {
+    "timeScale": {
+      "keys": [
+        { "t": "bar:9 - 0.05", "v": 1 },
+        { "t": "bar:9 + 0.3", "v": 0.12, "ease": "out" },
+        { "t": "bar:9 + 3.6", "v": 0.12 },
+        { "t": "bar:9 + 4.1", "v": 0 },
+        { "t": "bar:9 + 6.1", "v": 0 },
+        { "t": "bar:9 + 7.2", "v": 1, "ease": "in" },
+
+        { "t": "bar:24", "v": 1 },
+        { "t": "bar:24 + 0.5", "v": 1.8 },
+        { "t": "bar:27", "v": 1.8 },
+        { "t": "bar:27.5", "v": 1 },
+
+        { "t": "bar:33 + 0.08", "v": 1 },
+        { "t": "bar:33 + 0.3", "v": 0.3, "ease": "out" },
+        { "t": "bar:33 + 1.6", "v": 0.3 },
+        { "t": "bar:33 + 2.4", "v": 1 },
+
+        { "t": "T_BOOM - 0.05", "v": 1 },
+        { "t": "T_BOOM + 0.3", "v": 0.08, "ease": "out" },
+        { "t": "T_BOOM + 4.2", "v": 0.08 },
+        { "t": "T_BOOM + 4.7", "v": 0 },
+        { "t": "T_BOOM + 8", "v": 0 },
+        { "t": "T_BOOM + 10", "v": 1, "ease": "in" }
+      ]
+    },
+    "asciiDensity": {
+      "keys": [
+        { "t": 0, "v": 1.3 },
+        { "t": "bar:7", "v": 1.3 },
+        { "t": "bar:8", "v": 1 },
+        { "t": "bar:9 - 0.02", "v": 1 },
+        { "t": "bar:9 + 0.1", "v": 0.26, "ease": "out" },
+        { "t": "bar:9 + 4", "v": 0.6 },
+        { "t": "bar:9 + 7.2", "v": 1.25 },
+        { "t": "bar:24", "v": 1 },
+
+        { "t": "bar:33 - 0.02", "v": 1 },
+        { "t": "bar:33 + 0.1", "v": 0.22, "ease": "out" },
+        { "t": "bar:35", "v": 1 },
+
+        { "t": "T_BOOM - 0.02", "v": 1 },
+        { "t": "T_BOOM + 0.12", "v": 0.18, "ease": "out" },
+        { "t": "T_BOOM + 4.5", "v": 0.5 },
+        { "t": "T_BOOM + 9.5", "v": 1.3 },
+        { "t": "T_RE", "v": 1.3 },
+        { "t": "T_RE + 3", "v": 1 }
+      ],
+      "lfo": [
+        { "range": ["bar:36", "bar:44"], "period": "2bar", "min": 0.42, "max": 1.0 },
+        { "range": ["T_BOOM + 14", "T_RE - 9"], "period": "4bar", "min": 0.3, "max": 1.25, "fade": 2 }
+      ],
+      "mod": [
+        { "source": "curves.kick_transient", "amount": -0.28, "range": ["bar:55", "T_BOOM - 0.5"] }
+      ]
+    }
+  },
+
+  "rules": [
+    {
+      "range": [11.0, 30.0],
+      "trigger": { "source": "curves.vocals", "edge": "rising", "threshold": 0.45, "cooldown": 0.6 },
+      "action": { "type": "camera_orbit_kick", "dyaw": 0.6, "alternate": true, "dur": 0.35, "blast": false }
+    },
+    {
+      "range": ["bar:36", "bar:43"],
+      "trigger": { "source": "grid.downbeats", "every": 2 },
+      "action": { "type": "blast" }
+    },
+    {
+      "range": ["bar:35", "bar:44"],
+      "trigger": { "source": "novelty_events", "labels": ["impact", "sub_boom", "kick"], "min_intensity": 0.6, "cooldown": "1bar" },
+      "action": { "type": "time_scale_dip", "to": 0.25, "attack": 0.04, "hold": 0.2, "release": 0.5 }
+    },
+    {
+      "range": ["bar:55", "T_FAIL"],
+      "trigger": { "source": "novelty_events", "labels": ["vocal_chop"], "cooldown": "2bar" },
+      "action": { "type": "camera_cut", "shots": ["closeup_drum", "low_angle", "closeup_panel", "side"], "hold": 1.4 }
+    },
+    {
+      "range": ["T_FAIL", "T_BOOM - 1"],
+      "trigger": { "source": "curves.snare_transient", "edge": "rising", "threshold": 0.8, "cooldown": "1bar" },
+      "action": { "type": "screw" }
+    },
+    {
+      "range": ["T_BOOM + 14", "T_RE - 10"],
+      "trigger": { "source": "grid.downbeats", "every": 4, "offset": 2 },
+      "action": { "type": "camera_cut", "shots": [{ "preset": "exp", "yaw": "+0.9", "zoom": 1.6 }, { "preset": "exp", "yaw": "-0.7", "pitch": 0.7 }, { "preset": "exp", "zoom": 2.4, "tg": ["+0", "+6", "+0"] }], "hold": "2bar", "orbitSpeed": 0.12 }
+    },
+    {
+      "range": ["T_BOOM + 14", "T_RE - 10"],
+      "trigger": { "source": "curves.kick_transient", "edge": "rising", "threshold": 0.8, "cooldown": "2bar" },
+      "action": { "type": "density_pulse", "amount": 0.5, "attack": 0.03, "hold": 0.06, "release": 0.5 }
+    }
+  ],
+
+  "mods": {
+    "sway": { "amount": 0.05 },
+    "shimmer": false
+  }
+}
