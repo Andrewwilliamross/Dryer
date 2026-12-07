@@ -68,7 +68,7 @@ Any part may be left out. The analysis alone plays its own single lifecycle on i
 
 ### mv_script.json
 
-`public/demo/mv_script.json` is a worked example: a close-up opening, a slow-motion blast with a full orbit and a two-second freeze, a vocal-triggered rule, three rearms, five more blasts, a pile dropped on the floor, an exploded view formed without a blast, and a character grid that pulses, ramps and oscillates.
+`public/demo/mv_script.json` is a worked example, and a whole one: a 188-second cut in four acts, each starting on a named marker with everything inside it written relative to that marker, so an act is retimed by moving one line. It has a close-up opening, three slow-motion blasts with orbits and freezes, re-blasts on the downbeat, a pile dropped on the floor and lifted back into the exploded view, three rearms, rules on the vocals, the grid and the snare, and a character grid that pulses, ramps and oscillates.
 
 ```json
 {
@@ -95,9 +95,9 @@ Any part may be left out. The analysis alone plays its own single lifecycle on i
 | `"bar:8"`, `"beat:32"` | a downbeat or a beat of the analysis's grid, counted from 0; fractions are allowed (`"bar:8.5"`) |
 | `"section:drop"`, `"section:drop:1"`, `"section:3"` | the start of a section: the first with that label, its second occurrence, or by position |
 | `"start"`, `"end"`, a name from `markers` | |
-| any of them `+` / `-` an offset | `"T_BOOM - 1.5"` (seconds), `"bar:16 + 2b"` (beats), `"end - 1bar"` |
+| any of them `+` / `-` one or more offsets | `"T_BOOM - 1.5"` (seconds), `"bar:16 + 2b"` (beats), `"end - 1bar"`, `"drop2 + 2bar - 0.3"` |
 
-Marker names are letters, digits and underscores.
+Marker names are letters, digits and underscores. A marker may be written in terms of the markers above it (`"boom2": "drop2 + 4bar"`).
 
 **`events`** are the lifecycle, and are explicit: `latch`, `sock`, `blast`, `form` (the exploded view without a blast), `drop` (let the exploded view fall), `reassemble` (springs carry every part home, which takes about five seconds), `rearm`, `spark` (`n`), `screw`, `fault` (`label`). Leave `events` out, or write `"events": "phases"`, for the analysis's own single lifecycle.
 
@@ -113,7 +113,7 @@ Marker names are letters, digits and underscores.
 
 An absolute heading is reached the short way round; only a relative one turns the long way. `ease` is `linear`, `smooth` (the default), `in`, `out`, `inout` or `step`. The camera at a given time is computed from that time alone, so seeking backward leaves nothing behind. With no `camera` at all the stock lifecycle camera plays.
 
-**`tracks`** are `timeScale`, `asciiDensity` and, if you want to draw the wear yourself, `stress`. Each is a number, a list of keys, or `{ keys, lfo, mod }`:
+**`tracks`** are `timeScale`, `asciiDensity` and `stress`. Each is a number, a list of keys, or `{ keys, lfo, mod }`. A `stress` track replaces the wear the cycles work out for themselves, unless it says `"base": "auto"`, which lays its keys, lfo and mod over that wear (`{ "base": "auto", "mod": [{ "source": "curves.rms", "amount": 0.3, "range": [a, b] }] }` pushes a build-up harder where the song is loud).
 
 - `keys`: `{ "t", "v", "ease" }`; the ease shapes the move that arrives at the key.
 - `lfo`: `{ "range": [a, b], "period": "2bar", "min": 0.4, "max": 1, "phase": 0, "fade": 0.5 }`, a cosine between `min` and `max`, faded in and out at the ends of its range.
@@ -156,6 +156,8 @@ Any action may add `"blast": true` to fire a blast with it.
 | `shimmer` | `curves.hihat` | character density flutter (amount 0 unless set) |
 | `sparks` | `curves.snare_transient` | arcs from the machine while it is whole and worn |
 | `faults` | `novelty_events` | events that stand out become lines in the fault log |
+
+**`hud`**: `{ "telemetry": "minimal" }` leaves out the telemetry lines (cycle count, exhaust, vibration, cause of failure) and keeps the title, the act and phase, the fault log, the callouts and the timeline. With more than one cycle the HUD says which act the song is in (`ACT 2/4`) and does not tell the first one's story again: a rebuilt machine counts its rebuilds, and one opened with `form` is in service mode, not a failure.
 
 **`channels`** re-feeds any of the nine bus channels from any signal: `{ "kick": { "source": "curves.kick", "gain": 1, "bias": 0 } }`. Without it they are shaped as the encoder's engine track shapes them, cycle by cycle: kicks and sparks grow with wear, the drum never stops once running, the freed drum coasts on the bass and stops for reassembly.
 
@@ -292,7 +294,7 @@ window.__dryer = {
   camera: { get(), set({ tg, D, yaw, pitch }), orbit(dyaw, dpitch), pan(dx, dy), dolly(f), frame('home' | 'exp' | 'asm') },
   pick(clientX, clientY), grab(partName, pull), drag([x, y, z]), release(),
   loadShow({ audioData, track, script } | null), attachAudio(url | element | null), openFiles(files), director,
-  setGridDensity(d | null), setHud('full' | 'clean' | 'off'),
+  setGridDensity(d | null), setHud('full' | 'clean' | 'off'), renderer,
 }
 ```
 
@@ -309,6 +311,8 @@ window.__dryer = {
 The canvas is drawn at the display's own pixel ratio, so glyphs are not resampled. On a high-density display the default cell is 0.6 of the stock one (about 3 CSS pixels wide), and `-` / `+` move it between 12 and 1.5 CSS pixels. The HUD is a 2D canvas on a grid of its own: one HUD cell is a whole number of picture cells, chosen so the read-outs stay near the stock size however fine the picture is (and at least two on a phone, so the buttons can be hit with a finger). `text()` returns the picture's cells, with the HUD's on top when the two grids coincide.
 
 **Density without a resize.** `setGridDensity(d)`, or a script's `asciiDensity` track, changes the number of cells from one frame to the next. The canvas keeps its size and the render targets are made once, large enough for the finest density asked for; the passes run in a corner of them. At density `d` a character is `1/d` of the stock size, not necessarily a whole number of pixels, on a lattice that grows and shrinks about the centre of the picture; the scene is drawn for exactly that many cells, so a coarse picture is a true low-resolution render with outlines one sample wide, not a blur of the fine one. The camera is never touched: its frustum is only widened by the sliver the outermost cells stick out past the canvas, so a point in the scene lands on the same canvas pixel at every density. Glyphs come from an atlas drawn at the nearest whole size and stretched the last few percent. At the stock density the path is the original one, texel for texel.
+
+**Brightness is matched across densities.** Left alone, a coarse picture is brighter or dimmer than the fine one by an amount that depends on what is in it: a frame of flying debris is nearly all outline and comes out up to 2.4 times as bright at a fifth of the columns, a close-up is nearly all face and comes out dimmer. So a coarse cell with an outline in it is lit as the mixture it stands for (the outline's share falls with the density), and then each frame drawn off the stock density is also drawn to the cells of the stock grid, the light the two grids would put on the canvas is added up, and the characters are scaled by the ratio. The canvas then holds within a few percent of its stock brightness at every density. It costs a second pass over the scene on those frames only; `__dryer.renderer.match = false` switches it off.
 
 Between physics steps the picture shows the pose part-way from the previous step to the last one, which is what makes slow motion and high-refresh displays smooth. A paused or stepped frame shows the state after the last step exactly.
 

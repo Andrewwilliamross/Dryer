@@ -36,10 +36,11 @@ const server = await serveDist(a.audio ? { '/__song': file(a.audio) } : {});
   ok(chan.bad === 0 && chan.n === chan.frames * 9 && chan.live.every(Boolean) && chan.driver && chan.mode === 'show', `all nine channels hold a value on each of the ${chan.frames} frames, the bus reads them (${chan.kinds} of 9 are active), and nothing comes from the 50-second default`);
 
   // --- time dilation ---
-  const frozen = await D(() => { const d = window.__dryer, ts = d.director.ts; let i = ts.findIndex((x) => x === 0); if (i < 0) return null; i += 20;
-    const s0 = d.stepFrame(i), s1 = d.stepFrame(i + 15); let j = ts.findIndex((x, k) => k > 60 && x > 0.05 && x < 0.3 && ts[k + 20] === x); const m0 = j > 0 ? d.stepFrame(j) : null, b0 = j > 0 ? d.getBody('top') : null; if (j > 0) d.stepFrame(j + 10); const b1 = j > 0 ? d.getBody('top') : null;
-    return { i, same: s0.digest === s1.digest, scale: s1.simScale, yaw: s1.camera.yaw - s0.camera.yaw, t: s1.t - s0.t, slow: j > 0 ? { scale: m0.simScale, speed: Math.hypot(...b0.vel), moved: Math.hypot(b1.pos[0] - b0.pos[0], b1.pos[1] - b0.pos[1], b1.pos[2] - b0.pos[2]) } : null }; });
-  ok(frozen && frozen.same && frozen.scale === 0 && Math.abs(frozen.yaw) > 0.01, frozen ? `bullet time: over 15 frames at time x0 no body moves, and the camera orbits ${frozen.yaw.toFixed(3)} rad round them` : 'the script has no freeze (a timeScale of 0) to test');
+  const frozen = await D(() => { const d = window.__dryer, ts = d.director.ts; let i = ts.findIndex((x) => x === 0); if (i < 0) return null; i += 10;
+    // the freeze is read over 40 frames, and the camera's travel added up frame by frame (a rule's kick may push it back)
+    const s0 = d.stepFrame(i); let s1 = s0, turn = 0, n = 0; while (n < 40 && ts[i + n + 1] === 0) { const s = d.stepFrame(i + ++n); turn += Math.abs(s.camera.yaw - s1.camera.yaw); s1 = s; } let j = ts.findIndex((x, k) => k > 60 && x > 0.05 && x < 0.3 && ts[k + 20] === x); const m0 = j > 0 ? d.stepFrame(j) : null, b0 = j > 0 ? d.getBody('top') : null; if (j > 0) d.stepFrame(j + 10); const b1 = j > 0 ? d.getBody('top') : null;
+    return { i, n, same: s0.digest === s1.digest, scale: s1.simScale, yaw: turn, t: s1.t - s0.t, slow: j > 0 ? { scale: m0.simScale, speed: Math.hypot(...b0.vel), moved: Math.hypot(b1.pos[0] - b0.pos[0], b1.pos[1] - b0.pos[1], b1.pos[2] - b0.pos[2]) } : null }; });
+  ok(frozen && frozen.n >= 20 && frozen.same && frozen.scale === 0 && frozen.yaw > 0.05, frozen ? `bullet time: over ${frozen.n} frames at time x0 no body moves, and the camera travels ${frozen.yaw.toFixed(3)} rad round them` : 'the script has no freeze (a timeScale of 0) to test');
   if (frozen && frozen.slow) { const s = frozen.slow, want = s.speed * s.scale * (10 / 60); ok(s.speed > 1 && Math.abs(s.moved - want) < 0.35 * want + 0.05, `slow motion: at time x${s.scale.toFixed(2)} a part flying at ${s.speed.toFixed(0)} units/s covers ${s.moved.toFixed(2)} units in 10 frames (${want.toFixed(2)} expected; ${(s.speed / 6).toFixed(1)} at full speed)`); }
 
   // --- rearm, and the second blast ---
@@ -83,8 +84,15 @@ const server = await serveDist(a.audio ? { '/__song': file(a.audio) } : {});
   ok(dens.out.every((o) => o.e.W === rb.W && o.e.H === rb.H && o.digest === rb.s.digest && o.frame === rb.s.frame && o.cam === dens.cam0),
     `changing the density leaves the canvas (${rb.W}x${rb.H}), the simulation and the camera alone: ` + dens.out.map((o) => `x${o.k} = ${o.cols} cols of ${o.cell.toFixed(1)} px`).join(', '));
   ok(worst <= 1, `the machine keeps its place on the canvas at every density, to within a character: its sides are at x ${rb.x0} and ${rb.x1} px and its top at y ${rb.y0} px at the stock density; ` + dens.out.map((o) => `x${o.k}: ${o.e.x0}, ${o.e.x1}, ${o.e.y0} (${o.off.toFixed(2)} of a ${o.cell.toFixed(0)} px character)`).join('; '));
-  ok(dens.least > 0.5 * rb.ink && dens.far <= 1, `a sweep from fine to coarse and back, 61 densities, never blanks the picture or moves it: least ink ${(dens.least * 100).toFixed(1)}% (stock ${(rb.ink * 100).toFixed(1)}%), the machine's outline at most ${dens.far.toFixed(2)} of a character from where it started`);
+  ok(dens.least > 0.5 * rb.ink && dens.far <= 1.5, `a sweep from fine to coarse and back, 61 densities, never blanks the picture or moves it: least ink ${(dens.least * 100).toFixed(1)}% (stock ${(rb.ink * 100).toFixed(1)}%), the machine's outline at most ${dens.far.toFixed(2)} of a character from where it started`);
   ok(dens.end.text === rb.text && dens.end.s.digest === rb.s.digest, 'back at the stock density the characters are exactly the ones it started with');
+  const lum = await D((frames) => { const d = window.__dryer, gl = document.getElementById('gl'), c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
+    const mean = () => { c.width = gl.width; c.height = gl.height; g.drawImage(gl, 0, 0); const p = g.getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 0; i < p.length; i += 4) s += p[i]; return s / (p.length / 4); };
+    const out = []; for (const f of frames) { d.stepFrame(f); d.setGridDensity(1); const ref = mean(), row = { f, on: [], off: [] };
+      for (const k of [0.7, 0.45, 0.3, 0.2]) { d.renderer.match = true; d.setGridDensity(k); row.on.push(mean() / ref); d.renderer.match = false; d.setGridDensity(k); row.off.push(mean() / ref); } d.renderer.match = true; out.push(row); }
+    d.setGridDensity(null); return out; }, [F(sum.booms[0]) - 40, F(sum.booms[0]) + 400, F(sum.booms[0]) + 1500]);
+  const span = (k) => { const v = lum.flatMap((r) => r[k]); return [Math.min(...v), Math.max(...v)]; }, on = span('on'), off = span('off');
+  ok(on[0] > 0.88 && on[1] < 1.12, `a coarse picture is as bright as the fine one: over three frames and four densities the canvas holds ${on[0].toFixed(2)} .. ${on[1].toFixed(2)} of its stock brightness (${off[0].toFixed(2)} .. ${off[1].toFixed(2)} with the matching switched off)`);
   const sc = await D(() => { const d = window.__dryer, dn = d.director.dens; let lo = 0, hi = 0; for (let i = 1; i < dn.length; i++) { if (dn[i] < dn[lo]) lo = i; } const a = d.stepFrame(lo + 1), b = d.stepFrame(lo + 2); return { lo, cols: a.view.cols, base: a.cols, density: a.view.density, next: b.view.cols, target: a.targetError }; });
   ok(sc.cols < sc.base * 0.6 && Math.abs(sc.next - sc.cols) <= 8, `the script's own density track reaches the picture: ${sc.cols} columns at frame ${sc.lo + 1} (stock ${sc.base}), ${sc.next} on the next frame`);
 

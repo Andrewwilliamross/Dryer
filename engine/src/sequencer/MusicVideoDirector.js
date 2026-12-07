@@ -71,7 +71,7 @@ export class MusicVideoDirector {
   // ------------------------------------------------------------------------------------------ compile
   compile() {
     const A = this.audio, T = this.track, S = this.script, W = (m) => this.warnings.push(m);
-    const known = ['version', 'title', 'meta', 'duration', 'markers', 'events', 'camera', 'tracks', 'rules', 'channels', 'mods', 'phases', 'lab_delay', '$schema', 'notes'];
+    const known = ['version', 'title', 'meta', 'duration', 'markers', 'events', 'camera', 'tracks', 'rules', 'channels', 'mods', 'phases', 'hud', 'lab_delay', '$schema', 'notes'];
     for (const k in S) if (!known.includes(k)) W(`unknown key "${k}" in the script`);
     this.phases = { ...((A && A.phases) || (T && T.phases) || {}), ...(S.phases || {}) };   // the script may move any of them
     this.bpm = (A && ((A.grid && A.grid.bpm) || (A.meta && A.meta.bpm))) || (T && T.meta && T.meta.bpm) || 120;
@@ -134,11 +134,17 @@ export class MusicVideoDirector {
     });
     if (!own) for (const c of this.cycles) if (c.boom !== null) ev.push({ t: Math.max(0, c.boom - 1 / FPS), type: 'fault', label: c.formed ? 'SERVICE MODE: PANELS RELEASED' : '*** CONTAINMENT LOST ***', auto: true });
     this.booms = ev.filter((e) => e.type === 'blast').map((e) => e.t);
+    // "hud": { "telemetry": "minimal" } leaves the telemetry lines out; the title, the act and phase, the fault log,
+    // the callouts and the timeline stay
+    this.minimal = !!S.hud && S.hud.telemetry === 'minimal';
+    if (S.hud && !['full', 'minimal', undefined].includes(S.hud.telemetry)) W('hud.telemetry is "full" or "minimal"');
 
     // --- stress, then the nine channels
     const tr = S.tracks || {};
     for (const k in tr) if (!['timeScale', 'asciiDensity', 'stress'].includes(k)) W(`unknown track "${k}" (timeScale, asciiDensity, stress)`);
-    const stress = tr.stress ? this.curve(tr.stress, 0, 'tracks.stress', 0, 1) : own && this.cycles.length === 1 && this.has('track.stress') ? this.signal('track.stress') : this.autoStress();
+    // a stress track replaces the wear the cycles work out for themselves, unless it says "base": "auto", in which
+    // case its keys, lfo and mod are laid over that wear (to push a build-up harder with the music, say)
+    const stress = tr.stress ? this.curve(tr.stress, 0, 'tracks.stress', 0, 1, tr.stress.base === 'auto' ? this.autoStress() : null) : own && this.cycles.length === 1 && this.has('track.stress') ? this.signal('track.stress') : this.autoStress();
     this.ch = this.buildChannels(stress);
     this.signals.clear();   // "channels.*" was not answerable until now
 
@@ -209,13 +215,14 @@ export class MusicVideoDirector {
   // seconds (12.5, "12.5", "1:02.5"), a phase of the analysis ("T_BOOM"), a marker of the script, "start", "end",
   // a bar or a beat of the grid counted from 0 ("bar:8", "beat:32", fractions allowed), a section ("section:drop",
   // "section:drop:1" for its second occurrence, "section:3" by position), each optionally followed by an offset in
-  // seconds, beats or bars ("T_BOOM - 1.5", "bar:16 + 2b", "end - 1bar").
+  // seconds, beats or bars, or by several ("T_BOOM - 1.5", "bar:16 + 2b", "end - 1bar", "drop2 + 2bar - 0.3").
   time(a, where = 'time') {
     if (typeof a === 'number' && Number.isFinite(a)) return a;
-    const m = typeof a === 'string' && /^\s*(.+?)\s*(?:([+-])\s*(\d[\d.]*\s*[a-z]*))?\s*$/i.exec(a);
+    const m = typeof a === 'string' && /^\s*(.+?)((?:\s*[+-]\s*\d[\d.]*\s*[a-z]*)*)\s*$/i.exec(a);
     if (!m) throw new Error(`${where}: cannot read ${JSON.stringify(a)} as a time`);
-    const base = this.anchor(m[1], where);
-    return m[2] ? base + (m[2] === '-' ? -1 : 1) * this.span(m[3], where) : base;
+    let t = this.anchor(m[1], where);
+    for (const o of m[2].matchAll(/([+-])\s*(\d[\d.]*\s*[a-z]*)/gi)) t += (o[1] === '-' ? -1 : 1) * this.span(o[2], where);
+    return t;
   }
   span(s, where = 'span') {
     if (typeof s === 'number') return s;
@@ -303,8 +310,8 @@ export class MusicVideoDirector {
   // --- keyframed, oscillating and audio-modulated tracks ---------------------------------------------
   // spec: a number, a list of keys, or { keys: [{ t, v, ease }], lfo: [{ range, period, min, max, phase, fade }],
   //       mod: [{ source, amount, range, fade }] }. A key's ease shapes the move that arrives at it.
-  curve(spec, def, where, lo, hi) {
-    const N = this.frames, o = new Float32Array(N).fill(def);
+  curve(spec, def, where, lo, hi, base = null) {
+    const N = this.frames, o = base || new Float32Array(N).fill(def);
     if (spec === undefined || spec === null) return o;
     if (typeof spec === 'number') return o.fill(clamp(spec, lo, hi));
     const keys = (Array.isArray(spec) ? spec : spec.keys || []).map((k, i) => ({ t: this.time(k.t ?? k.at, `${where}.keys[${i}].t`), v: +k.v, e: ease(k.ease || 'smooth') })).sort((a, b) => a.t - b.t);
@@ -489,6 +496,8 @@ export class MusicVideoDirector {
       rules: this.ruleReport, cameraCues: this.cues.length, cameraCuts: this.cuts.length, orbitKicks: this.kicks.length,
       timeScale: { min: tmin }, density: { min: this.minDensity, max: this.maxDensity }, warnings: this.warnings.slice() };
   }
+  // which cycle the song is in at time t, for the HUD: { act, acts, formed }
+  act(t) { const c = this.cycleAt(t); return { act: c.index + 1, acts: this.cycles.length, formed: c.formed }; }
   // the moments worth a tick on the HUD's timeline
   marks() { return this.events.filter((e) => e.type === 'blast' || e.type === 'rearm' || e.type === 'form').map((e) => e.t); }
 }

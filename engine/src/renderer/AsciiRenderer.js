@@ -27,15 +27,18 @@ export class AsciiRenderer {
     this.quadScene = new THREE.Scene(); this.quadScene.add(this.quad); this.quadCam = new THREE.Camera();
     this.uCompose = { tShade: { value: null }, tGeom: { value: null }, tId: { value: null }, tOver: { value: null }, uSize: { value: new THREE.Vector2() },
       uFade: this.shared.uFade, uFillK: { value: 0.62 }, uGain: { value: 1 }, uFlash: { value: new THREE.Vector3() } };
-    this.uCell = { tPic: { value: null }, uGA: { value: [] }, uGB: { value: [] }, uGC: { value: [] }, uSI: { value: [] }, uRamp: { value: [] } };
-    this.uBlit = { tCell: { value: null }, tAtlas: { value: null }, uCell: { value: new THREE.Vector2() }, uGrid: { value: new THREE.Vector2() }, uLattice: { value: new THREE.Vector4() } };
+    this.uCell = { tPic: { value: null }, uGA: { value: [] }, uGB: { value: [] }, uGC: { value: [] }, uSI: { value: [] }, uRamp: { value: [] }, uEdgeGain: { value: 1 } };
+    this.balance = 1;      // how fast an outline's share of a coarse cell falls with the density (see the cell pass)
+    this.match = true;     // match each off-stock frame's brightness to the stock grid's (see render)
+    this.matched = 1;      // the factor the last frame was scaled by
+    this.uBlit = { tCell: { value: null }, tAtlas: { value: null }, uCell: { value: new THREE.Vector2() }, uGrid: { value: new THREE.Vector2() }, uLattice: { value: new THREE.Vector4() }, uMatch: { value: 1 } };
     this.mCompose = composeMaterial(this.uCompose); this.mBlit = blitMaterial(this.uBlit); this.mCell = null;
     this.targets = []; this.proj = new THREE.Matrix4(); this.widen = new THREE.Matrix4();
   }
 
   // grid: the stock grid; atlas: its glyphs; maxDensity: the finest picture setDensity() will be asked for
   resize(grid, atlas, maxDensity = 1) {
-    const { cols, rows } = grid; this.grid = grid; this.atlas = atlas;
+    const { cols, rows } = grid; this.grid = grid; this.atlas = atlas; this.stockView = null;
     this.W = cols * atlas.cwPx; this.H = rows * atlas.chPx;
     const cap = Math.max(1, Math.min(maxDensity, atlas.cwPx / CELL_PX_MIN));
     this.capCols = cap > 1 ? 2 * Math.ceil((cols * cap) / 2) + 2 : cols; this.capRows = cap > 1 ? 2 * Math.ceil((rows * cap) / 2) + 2 : rows;
@@ -67,14 +70,40 @@ export class AsciiRenderer {
 
   // frame: { fillK, gain, flash: [x, y, strength] in stock samples from the top-left, fadeA, fadeB, light: world-space unit vector }
   render(scene, camera, frame) {
-    const r = this.gl, s = this.shared, v = this.view, PW = v.cols * 3, PH = v.rows * 6, at = v.atlas;
+    const v = this.view, at = v.atlas; let match = 1;
+    // Brightness is matched, not modelled. How much brighter or dimmer a coarse picture is than the fine one depends
+    // on what is in it (a frame of flying debris is nearly all outline, a close-up nearly all face), so each frame
+    // drawn off the stock density is first drawn to the cells of the stock grid, the light the two grids would put
+    // on the canvas is added up, and the characters are scaled by the ratio. The same frame gives the same ratio.
+    if (!v.stock && this.match) {
+      const stock = this.stockView || (this.stockView = { cols: this.grid.cols, rows: this.grid.rows, cw: this.atlas.cwPx, ch: this.atlas.chPx, sx: 1, sy: 1, density: 1, stock: true, atlas: this.atlas });
+      this.cells(scene, camera, frame, stock); const want = this.light(stock);
+      this.cells(scene, camera, frame, v); const got = this.light(v);
+      if (got > 1e-5 && want > 1e-5) match = Math.min(2.5, Math.max(0.4, want / got));
+    } else this.cells(scene, camera, frame, v);
+    this.matched = match;
+    const b = this.uBlit; b.tAtlas.value = at.texture; b.uCell.value.set(at.cwPx, at.chPx); b.uGrid.value.set(v.cols, v.rows); b.uMatch.value = match;
+    b.uLattice.value.set((this.W - v.cols * v.cw) / 2, (this.H - v.rows * v.ch) / 2, v.stock ? 0 : v.cw, v.ch);
+    this.fullscreen(this.mBlit, null);
+  }
+
+  // the light a view's cells put on the canvas, as a share of full white: each cell's brightness times its glyph's ink
+  light(v) {
+    const n = v.cols * v.rows, b = this.cellBuf, ink = v.atlas.ink; let s = 0;
+    this.gl.readRenderTargetPixels(this.cellRT, 0, 0, v.cols, v.rows, b);
+    for (let i = 0; i < n * 4; i += 4) s += ink[b[i]] * b[i + 1];
+    return s / (255 * n);
+  }
+
+  // passes 1 to 4 for one view: the scene, the overlays, the composed picture, and one texel per character cell
+  cells(scene, camera, frame, v) {
+    const r = this.gl, s = this.shared, PW = v.cols * 3, PH = v.rows * 6, at = v.atlas;
     for (const t of [this.gRT, this.overRT, this.picRT]) { t.viewport.set(0, 0, PW, PH); t.scissor.set(0, 0, PW, PH); t.scissorTest = true; }
     this.cellRT.viewport.set(0, 0, v.cols, v.rows); this.cellRT.scissor.set(0, 0, v.cols, v.rows); this.cellRT.scissorTest = true;
     if (at.uniforms === undefined) { const S = at.structIndex, V = (a, b) => S.map((g) => new THREE.Vector3(...at.vec[g].slice(a, b))); at.uniforms = { uGA: V(0, 3), uGB: V(3, 6), uGC: V(6, 9), uSI: S.slice(), uRamp: at.rampIndex.slice() }; }
     const c = this.uCell; for (const k in at.uniforms) c[k].value = at.uniforms[k];
+    c.uEdgeGain.value = v.stock ? 1 : Math.min(1.25, Math.max(0.12, Math.pow(v.density, this.balance)));
     if (!this.mCell) this.mCell = cellMaterial(c, at.structIndex.length, at.rampIndex.length);
-    const b = this.uBlit; b.tAtlas.value = at.texture; b.uCell.value.set(at.cwPx, at.chPx); b.uGrid.value.set(v.cols, v.rows);
-    b.uLattice.value.set((this.W - v.cols * v.cw) / 2, (this.H - v.rows * v.ch) / 2, v.stock ? 0 : v.cw, v.ch);
     // the same camera at every density: only the edges of the frustum move out to the edge of the last cells
     this.proj.copy(camera.projectionMatrix);
     if (!v.stock) { camera.projectionMatrix.premultiply(this.widen.makeScale(1 / v.sx, 1 / v.sy, 1)); camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert(); }
@@ -88,12 +117,11 @@ export class AsciiRenderer {
     for (const l of [LAYER.LINE, LAYER.GLASS, LAYER.PUFF]) { camera.layers.set(l); r.render(scene, camera); }
     r.autoClear = true;
     camera.projectionMatrix.copy(this.proj); camera.projectionMatrixInverse.copy(this.proj).invert();
-    // 3. compose -> 4. cells -> 5. glyphs
+    // 3. compose -> 4. cells
     const u = this.uCompose, k = this.atlas.cwPx / v.cw, g = this.grid; u.uSize.value.set(PW, PH); u.uFillK.value = frame.fillK; u.uGain.value = frame.gain;
     u.uFlash.value.set((frame.flash[0] - g.PW / 2) * k + PW / 2, PH / 2 - (frame.flash[1] - g.PH / 2) * k, frame.flash[2]);
     this.fullscreen(this.mCompose, this.picRT);
     this.fullscreen(this.mCell, this.cellRT);
-    this.fullscreen(this.mBlit, null);
   }
 
   // glyph index and brightness of every cell of the current view, top row first (for tests and text export)

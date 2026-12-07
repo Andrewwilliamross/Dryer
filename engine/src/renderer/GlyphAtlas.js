@@ -21,7 +21,7 @@ export function buildGlyphAtlas(cwPx, chPx) {
   const cv = document.createElement('canvas'); cv.width = cwPx; cv.height = chPx;
   const o = cv.getContext('2d', { willReadFrequently: true });
   const { font, baseline: base } = cellFont(cwPx, chPx, o);
-  const data = new Uint8Array(NGLYPH * cwPx * chPx), vec = [], hw = cwPx / 3, hh = chPx / 3;
+  const data = new Uint8Array(NGLYPH * cwPx * chPx), vec = [], ink = new Float32Array(NGLYPH), hw = cwPx / 3, hh = chPx / 3;
   for (let g = 0; g < NGLYPH; g++) {
     const chr = String.fromCharCode(32 + g);
     o.clearRect(0, 0, cwPx, chPx); o.fillStyle = '#fff'; o.textBaseline = 'alphabetic';
@@ -30,7 +30,7 @@ export function buildGlyphAtlas(cwPx, chPx) {
     for (let y = 0; y < chPx; y++) for (let x = 0; x < cwPx; x++) {
       const a = Math.min(255, d[(y * cwPx + x) * 4 + 3] * 1.2);
       data[(chPx - 1 - y) * NGLYPH * cwPx + g * cwPx + x] = a; // bottom row first, as GL reads it
-      const r = Math.min(2, Math.floor(y / hh)) * 3 + Math.min(2, Math.floor(x / hw)); v[r] += a / 255; cnt[r]++;
+      const r = Math.min(2, Math.floor(y / hh)) * 3 + Math.min(2, Math.floor(x / hw)); v[r] += a / 255; cnt[r]++; ink[g] += a / 255 / (cwPx * chPx);
     }
     vec.push(v.map((s, k) => s / (cnt[k] || 1)));
   }
@@ -41,5 +41,6 @@ export function buildGlyphAtlas(cwPx, chPx) {
   const texture = new THREE.DataTexture(data, NGLYPH * cwPx, chPx, THREE.RedFormat, THREE.UnsignedByteType);
   texture.minFilter = texture.magFilter = THREE.NearestFilter; texture.unpackAlignment = 1; texture.needsUpdate = true;
   const structIndex = Array.from(STRUCT).map((c) => c.charCodeAt(0) - 32), rampIndex = Array.from(RAMP).map((c) => c.charCodeAt(0) - 32);
-  return { texture, vec, structIndex, rampIndex, cwPx, chPx, font, baseline: base };
+  // ink: the share of its cell each glyph lights, for working out how bright a grid of them is
+  return { texture, vec, ink, structIndex, rampIndex, cwPx, chPx, font, baseline: base };
 }

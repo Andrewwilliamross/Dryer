@@ -112,6 +112,7 @@ const CELL_FS = (ns, nr) => HEAD + `
 uniform sampler2D tPic;
 uniform vec3 uGA[${ns}], uGB[${ns}], uGC[${ns}];   // shape vectors of the structural glyphs: top, middle, bottom row
 uniform float uSI[${ns}], uRamp[${nr}];
+uniform float uEdgeGain;                           // brightness of outline characters; 1 at the stock density (see AsciiRenderer)
 out vec4 o;
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy), b = c * ivec2(3, 6);
@@ -132,6 +133,14 @@ void main(){
     float best = 1.0e9; g = uSI[0];
     for (int i = 0; i < ${ns}; i++) { vec3 x = uGA[i] - a, y = uGB[i] - m, z = uGC[i] - d; float dd = dot(x, x) + dot(y, y) + dot(z, z); if (dd < best) { best = dd; g = uSI[i]; } }
     grey = clamp(0.2 + 0.85 * pow(min(1.0, pk), 0.8), 0.0, 1.0);
+    // A coarse cell with an outline in it stands for a patch that, at the stock density, is a few outline cells
+    // among many cells of plain face or background. Lit as an outline it would make the coarse picture much the
+    // brighter one, so it is lit as that mixture: the outline's share falls with the density, and the rest is
+    // what the part of the cell without the line in it (the face behind it, or nothing) would have been given.
+    if (uEdgeGain != 1.0) {
+      float face = max(mn, (sum - 3.0 * mx) / 6.0);   // a line crosses about three of the nine regions; this is the rest
+      grey = grey * uEdgeGain + (face < 0.02 ? 0.0 : clamp(0.1 + pow(min(1.0, face), 0.75), 0.0, 1.0)) * max(0.0, 1.0 - uEdgeGain);
+    }
   }
   o = vec4(g / 255.0, grey, 0.0, 1.0);
 }`;
@@ -141,7 +150,7 @@ void main(){
 // uLattice.zw canvas pixels, not necessarily whole numbers, on a lattice whose origin uLattice.xy is placed so the
 // lattice grows and shrinks about the centre of the picture; the glyph is then stretched to the cell.
 const BLIT_FS = HEAD + `
-uniform sampler2D tCell, tAtlas; uniform ivec2 uCell, uGrid; uniform vec4 uLattice;
+uniform sampler2D tCell, tAtlas; uniform ivec2 uCell, uGrid; uniform vec4 uLattice; uniform float uMatch;
 out vec4 o;
 float ink(int g, ivec2 q){ q = clamp(q, ivec2(0), uCell - 1); return texelFetch(tAtlas, ivec2(g * uCell.x + q.x, q.y), 0).r; }
 void main(){
@@ -158,7 +167,7 @@ void main(){
   // boundary crosses a pixel that the stretch does not crawl
   vec2 f = fract(u) * vec2(uCell) - 0.5; ivec2 i = ivec2(floor(f)); vec2 w = clamp((f - vec2(i) - 0.5) * 3.0 + 0.5, 0.0, 1.0);
   float a = mix(mix(ink(g, i), ink(g, i + ivec2(1, 0)), w.x), mix(ink(g, i + ivec2(0, 1)), ink(g, i + ivec2(1, 1)), w.x), w.y);
-  o = vec4(vec3(floor(a * cd.g * 255.0) / 255.0), 1.0);
+  o = vec4(vec3(floor(min(1.0, a * cd.g * uMatch) * 255.0) / 255.0), 1.0);
 }`;
 
 const pass = (fragmentShader, uniforms) => new THREE.RawShaderMaterial({ ...V3, vertexShader: QUAD_VS, fragmentShader, uniforms, depthTest: false, depthWrite: false });

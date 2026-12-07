@@ -235,7 +235,7 @@ async function boot() {
     ascii.render(scene, camera, { light: LIGHT, fadeA: pose.fadeA, fadeB: pose.fadeB, fillK: fillK + (look ? look.fill : 0), gain: 0.75 + 0.5 * v.brightness + (look ? look.gain : 0), flash: [fc.x, fc.y, fx.flash] });
     const play = inPlay();
     hud.draw({ t, paused, bus, rig, physics, screwCount: machine.screwCount, run: play ? (sandbox.stage === 'run' ? runOf(sandbox.w) : 1) : undefined, ui: uiState(),
-      clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
+      clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { ...dir.act(t), minimal: dir.minimal, dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
     renderMs = renderMs * 0.9 + (performance.now() - t0) * 0.1;
   }
 
@@ -384,7 +384,7 @@ async function boot() {
     play() { paused = false; if (audio && directing()) return audio.play(); }, pause() { paused = true; if (audio) audio.pause(); },
     // --- the music video ---
     loadShow, attachAudio, openFiles,                           // see below; loadShow(null) goes back to the stock 50 seconds
-    get director() { return director; },
+    get director() { return director; }, renderer: ascii,
     // --- hands-on, scriptable ---
     setMode(m) { if (m === 'show') enterShow(); else enterPlay(); return getStats(); },
     command,                                                    // 'blast' | 'explode' | 'reassemble' | 'drop' | 'reset' | 'gravity' | 'time' | 'dens+' | 'dens-' | 'frame' | 'labels' | 'show' | 'help' | 'pause' | 'step'

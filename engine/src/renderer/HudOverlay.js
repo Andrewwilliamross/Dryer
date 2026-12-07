@@ -131,11 +131,17 @@ export class HudOverlay {
 
   // state: { t, paused, bus, rig, physics, screwCount, run?, ui? }
   //   run: 0..1 progress of the life test, when it is not read off the clock
+  //   song: with a music video loaded, { dur, marks, scale, audio, behind, act, acts, formed, minimal }: which build-up ->
+  //        blast -> reassembly cycle the song is in and how many it has, whether this one is taken apart on purpose
+  //        rather than blown up, and whether the script asked for the telemetry lines to be left out
   //   ui:  { play, labels, bar: [items], over: id, tip, status, tag, hint, help: [lines] } when the page is interactive
   draw(state) {
     const { t, bus, rig, physics, ui } = state, { cols, rows } = this.grid, v = bus.values, big = cols >= 120, ph = v.phase, G = 200, D = 120;
     this.ch.fill(0); this.g.fill(0); this.bands = []; this.hit = [];
     const pre = physics.chassis.active, s = v.stress, play = !!ui && ui.play;
+    // A song can take the machine through several cycles. The copy says which one this is, and does not tell the
+    // first one's story again: a rebuilt machine has a history, and one opened up on purpose has not failed.
+    const sg = state.song || null, act = sg && sg.acts > 1 ? sg.act : 0, acts = sg ? sg.acts : 1, formed = !!sg && sg.formed, lean = !!sg && sg.minimal;
     // the operator's buttons take the bottom rows; the timeline of the scripted run takes one
     const lines = play ? this.pack(ui.bar) : null, nb = play ? Math.max(2, lines.length) : 1, base = rows - nb;
     // percussion and the last moments before the blast scramble the read-outs
@@ -143,28 +149,33 @@ export class HudOverlay {
     const glitch = (str) => { if (pr <= 0) return str; let o = ''; for (let i = 0; i < str.length; i++) o += hash(fr * 3.1 + i * 7.7 + str.length) < pr && str[i] !== ' ' ? String.fromCharCode(33 + Math.floor(hash(fr + i * 3.3) * 93)) : str[i]; return o; };
     this.band(0); this.band(1); for (let y = base; y < rows; y++) this.band(y); if (pre && t >= TL.T_RUN) this.band(2);
     this.put(1, 0, big ? 'TUMBLE DRYER / GAS / 7.4 CU.FT / FRONT LOAD' : 'GAS TUMBLE DRYER', G);
-    this.putR(cols - 2, 0, (big ? 'PHASE ' : '') + (ph + 1) + '/6 ' + PHASE_NAMES[ph], ph === 2 && Math.floor(t * 4) % 2 ? 255 : G);
+    const name = formed && ph === 3 ? 'SCHEDULED DISASSEMBLY' : formed && ph === 2 ? 'SERVICE INSPECTION' : PHASE_NAMES[ph];
+    this.putR(cols - 2, 0, (act ? (big ? 'ACT ' : 'A') + act + '/' + acts + '  ' : '') + (big ? 'PHASE ' : '') + (ph + 1) + '/6 ' + name, ph === 2 && !formed && Math.floor(t * 4) % 2 ? 255 : G);
     const run = state.run !== undefined ? state.run : clamp((t - TL.T_RUN) / (TL.T_BOOM - TL.T_RUN), 0, 1), cyc = Math.floor(14212 * Math.pow(run, 3.2)), rpm = Math.abs(physics.drumRpm());
     if (pre) {
+      if (!lean) {
       const g = 0.2 * clamp(v.bass * 2.5, 0, 1) + 8.4 * s * s * s + 2 * v.kick, tmp = 21 + 37 * sm(1, 5, t) + 140 * s * s;
-      if (t < TL.T_RUN) {
+      if (t < TL.T_RUN && act <= 1) {
         const steps = ['ROM', 'DRUM MOTOR', 'GAS VALVE', 'IGNITER', 'THERMISTOR', 'DOOR SWITCH'], k = Math.min(steps.length, Math.floor((t / TL.T_RUN) * (steps.length + 1)));
         this.put(1, 1, ('SELF TEST ' + steps.slice(0, k).map((x) => x + ' OK').join('  ')).slice(0, cols - 3), D);
       } else {
-        this.put(1, 1, glitch('CYCLE ' + pad(cyc, 5) + '   YEARS ' + (cyc / 1250).toFixed(1).padStart(4) + '   DRUM ' + rpm.toFixed(0).padStart(3) + ' RPM'), G);
+        this.put(1, 1, glitch((act > 1 ? 'REBUILD ' + (act - 1) + '   ' : '') + 'CYCLE ' + pad(cyc, 5) + '   YEARS ' + (cyc / 1250).toFixed(1).padStart(4) + '   DRUM ' + rpm.toFixed(0).padStart(3) + ' RPM'), G);
         this.put(1, 2, glitch('EXH ' + tmp.toFixed(0).padStart(3) + ' C   VIB ' + g.toFixed(1) + ' G ' + (big ? bar(g / 8.6, 12) + '   BELT WEAR ' + bar(Math.pow(s, 0.7), 12) : '')), D + 30);
+      }
       }
       const nmax = cols >= 100 ? 7 : 3;
       bus.faults.slice(-nmax).forEach((f, i, a) => { const fresh = t - f.t < 0.6 && Math.floor(t * 10) % 2; this.putR(cols - 2, 2 + i, ' ' + f.label, fresh ? 255 : i === a.length - 1 ? 210 : 110); });
-    } else if (t < TL.T_LAB) this.put(1, 1, 'CYCLE ' + pad(cyc, 5) + '   DRUM ' + rpm.toFixed(0).padStart(3) + ' RPM   CONTAINMENT LOST', Math.floor(t * 6) % 2 ? 255 : G);
+    } else if (lean) { /* the script asked for the picture without the telemetry */ }
+    else if (t < TL.T_LAB) { if (formed) this.put(1, 1, 'SERVICE MODE   PANELS RELEASED   DRUM ' + rpm.toFixed(0).padStart(3) + ' RPM', G); else this.put(1, 1, 'CYCLE ' + pad(cyc, 5) + '   DRUM ' + rpm.toFixed(0).padStart(3) + ' RPM   CONTAINMENT LOST' + (act > 1 ? ' (' + act + ')' : ''), Math.floor(t * 6) % 2 ? 255 : G); }
     else if (t < TL.T_RE) {
       this.put(1, 1, (big ? 'FIG.1  ' : '') + 'CABINET, DRUM, DRIVE AND BURNER ASSEMBLIES', D + 30);
       const a = t - TL.T_LAB - 2.2;
       if (a > 0 && big) {
-        const s1 = 'CAUSE OF FAILURE   14,212 CYCLES / 11.4 YEARS / LINT SERVICE: NEVER', s2 = 'ASSEMBLIES 26   FASTENERS ' + state.screwCount + '   SERVICEABLE 0';
+        const s1 = formed ? 'SERVICE INSPECTION   NO FAULT FOUND / REASSEMBLE AND RETURN TO TEST' : act > 1 ? 'CAUSE OF FAILURE   SEE ACT 1 / REBUILT ' + (act - 1) + (act > 2 ? ' TIMES' : ' TIME') + ' / LESSONS LEARNED: 0' : 'CAUSE OF FAILURE   14,212 CYCLES / 11.4 YEARS / LINT SERVICE: NEVER';
+        const s2 = 'ASSEMBLIES 26   FASTENERS ' + state.screwCount + '   SERVICEABLE ' + (formed ? 26 : 0);
         this.band(base - 2); this.band(base - 1); this.put(1, base - 2, s1.slice(0, Math.floor(a * 45)), D + 20); this.put(1, base - 1, s2.slice(0, Math.max(0, Math.floor((a - 1.6) * 45))), D + 20);
       }
-    } else { const d = t > TL.T_RE + 3.9; this.put(1, 1, d ? 'REASSEMBLED.  RETURNED TO SERVICE.  CYCLE 00000' : 'REASSEMBLING...  TORQUE ' + state.screwCount + ' FASTENERS', d && Math.floor(t * 4) % 2 ? 255 : G); }
+    } else { const d = t > TL.T_RE + 3.9; this.put(1, 1, d ? 'REASSEMBLED.  RETURNED TO SERVICE.  ' + (act ? 'REBUILD ' + act : 'CYCLE 00000') : 'REASSEMBLING...  TORQUE ' + state.screwCount + ' FASTENERS', d && Math.floor(t * 4) % 2 ? 255 : G); }
     if (play) {
       // buttons, and under them a line of mouse hints and live counts when there is a row to spare
       lines.forEach((ln, i) => this.row(ln, 1, base + i, ui.over));
