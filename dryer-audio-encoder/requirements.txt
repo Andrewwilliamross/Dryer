@@ -1,0 +1,16 @@
+# Core analysis (required)
+numpy>=1.26
+scipy>=1.11
+librosa>=0.10.2
+soundfile>=0.12.1
+
+# Stem separation with Demucs (htdemucs, htdemucs_6s).
+# Without these two the encoder still runs, on its DSP-only split (--model dsp).
+torch>=2.1
+demucs>=4.0.1
+
+# Tests
+pytest>=8
+
+# Optional neural taggers (PANNs, CLAP) are in requirements-taggers.txt.
+# Without them the offline spectral tagger is used.

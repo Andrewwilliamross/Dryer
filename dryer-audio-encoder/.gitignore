@@ -1,0 +1,12 @@
+.venv/
+.work/
+.cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+audio_data.json
+engine_track.json
+*.egg-info/
+.ruff_cache/
+*.wav
+*.flac

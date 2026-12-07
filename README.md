@@ -9,6 +9,8 @@ Two implementations of the same machine (60 parts, 10,500 triangles, 2,223 detai
 | `standalone/` | The original: no dependencies, no build. A software 3D rasteriser in one script, every frame a pure function of time. Open `dryer.html` in a browser. |
 | `engine/` | The modular GPU version: Three.js geometry, Rapier3D rigid bodies with breakable joints, a WebGL ASCII post-processing shader, and a `SignalBus` an audio system can drive. A Vite project; see `engine/README.md`. |
 
+A third folder, `dryer-audio-encoder/`, is the audio system the engine's `SignalBus` is there for: a Python pipeline that turns a song into `audio_data.json` (stem and band curves, transients, pitch, tagged events, beat grid, sections, lifecycle phases) and into a track the engine can load. See `dryer-audio-encoder/README.md`.
+
 ## standalone/
 
 - `dryer.html`: outlines in line-like punctuation, flat areas in a density ramp.
@@ -18,6 +20,19 @@ Two implementations of the same machine (60 parts, 10,500 triangles, 2,223 detai
 `SPACE` pauses, the arrow keys scrub, `?t=21.3` opens paused on a moment, `?cols=360` sets the density.
 
 `node standalone/test/dryer.test.cjs` (needs Playwright with Chromium) checks both pages: greyscale-only pixels, ASCII-only cells, determinism, a seamless loop, and that identical parts in the alphabets page really are drawn in different characters.
+
+## dryer-audio-encoder/
+
+```
+cd dryer-audio-encoder
+python3.11 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m audio_encoder.cli --audio song.wav --out audio_data.json --fps 60 --engine-track track.json
+python -m audio_encoder.check audio_data.json
+pytest
+```
+
+`track.json` is the object `window.__dryer.bus.loadTrack()` accepts.
 
 ## engine/
 

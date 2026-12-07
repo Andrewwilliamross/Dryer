@@ -1,0 +1,4 @@
+# Optional semantic taggers. Install either or both; weights are fetched the first time one is named
+# with --tagger (CLAP about 600 MB from Hugging Face, PANNs Cnn14 327 MB from Zenodo).
+transformers>=4.40      # --tagger clap
+panns-inference>=0.1.1  # --tagger panns
