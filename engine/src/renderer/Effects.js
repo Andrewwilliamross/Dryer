@@ -36,7 +36,7 @@ export class Effects {
     this.reset();
   }
 
-  reset() { this.rng = mulberry32(0xf1a5e); this.sparks = []; this.puffs = []; this.blastAge = -1; this.formAge = -1; this.flash = 0; this.smokeAcc = 0; this.arcN = 0; this.sparkCount = 0; }
+  reset() { this.rng = mulberry32(0xf1a5e); this.sparks = []; this.puffs = []; this.blastAge = -1; this.formAge = -1; this.flash = 0; this.flashAge = 0; this.smokeAcc = 0; this.arcN = 0; this.sparkCount = 0; }
 
   // --- emitters ---
   // a few sparks where a part was pulled off its mount
@@ -45,6 +45,8 @@ export class Effects {
     for (let i = 0; i < n; i++) this.sparks.push({ p: p.slice(), v: [(r() * 2 - 1) * 18, 6 + r() * 20, (r() * 2 - 1) * 18], age: 0, life: 0.45, drag: 0, g: -90 });
     this.sparkCount += n;
   }
+  // the machine is whole again mid-song: the scorch, the shock ring and the centre line go; sparks and smoke in the air stay
+  rearm() { this.blastAge = -1; this.formAge = -1; }
   // the exploded view was formed without a blast: draw its centre line, but no scorch and no shock ring
   form() { this.formAge = 0; }
   spark(n, chassis) {
@@ -53,14 +55,18 @@ export class Effects {
     this.sparkCount += n;
   }
   blast() {
-    const r = this.rng; this.blastAge = 0; this.flash = 1;
+    const r = this.rng; this.blastAge = 0; this.flash = 1; this.flashAge = 0;
     for (let i = 0; i < 280; i++) { const a = r() * TAU, e = (r() * 2 - 1) * 1.3, sp = 60 + 170 * r(); this.sparks.push({ p: [0, 14, 0], v: [Math.cos(a) * Math.cos(e) * sp, Math.sin(e) * sp + 45, Math.sin(a) * Math.cos(e) * sp], age: 0, life: 0.5 + 1.9 * r(), drag: 1.6, g: -52 }); }
     for (let i = 0; i < 48; i++) { const a = r() * TAU, e = (r() * 2 - 1) * 1.1, sp = 25 + 80 * r(); this.puffs.push({ p: [0, 14, 0], v: [Math.cos(a) * Math.cos(e) * sp, Math.abs(Math.sin(e)) * sp * 0.9 + 10, Math.sin(a) * Math.cos(e) * sp], age: 0, life: 14, fire: true, seed: r() * 64 }); }
     this.sparkCount += 280;
   }
 
-  step(bus, chassis) {
-    const v = bus.values, r = this.rng, dt = DT;
+  // scale: as PhysicsWorld.step. Particles live on the simulation clock, so they slow and freeze with the parts;
+  // the white flash of the blast is the camera's, and fades on the song's clock whatever the physics is doing.
+  step(bus, chassis, scale = 1) {
+    const v = bus.values, r = this.rng, dt = DT * scale;
+    if (this.flash > 0) { this.flashAge += DT; this.flash = Math.exp(-this.flashAge * 7); if (this.flash < 0.01) this.flash = 0; }
+    if (!(scale > 0)) return;
     // smoke: vocals, harmony and air open the taps; stress makes it thicker
     const smoke = chassis.active ? v.air * (0.5 + 0.25 * v.vocals + 0.25 * v.other_harm) : 0;
     this.smokeAcc += smoke * 34 * dt;
@@ -69,7 +75,7 @@ export class Effects {
       this.puffs.push({ p: [chassis.pos[0] + o[0] + (r() * 2 - 1) * 2, chassis.pos[1] + o[1] + 1, chassis.pos[2] + o[2] + (r() * 2 - 1) * 2], v: [0, 7.5, -2], age: 0, life: 2.6, fire: false, k: 0.42 * (0.4 + 0.6 * v.stress), seed: r() * 64, ph: r() * TAU });
     }
     // sparks: a steady crackle while the snare channel is up
-    if (chassis.active && r() < 0.35 * v.snare) this.spark(3, chassis);
+    if (chassis.active && r() < 0.35 * scale * v.snare) this.spark(3, chassis);
     for (const s of this.sparks) {
       s.age += dt; s.v[1] += s.g * dt; const d = Math.exp(-s.drag * dt);
       for (let k = 0; k < 3; k++) { s.v[k] *= d; s.p[k] += s.v[k] * dt; }
@@ -82,7 +88,7 @@ export class Effects {
       else { p.p[0] += Math.cos(p.age * 2 + p.ph) * 2.4 * dt; p.p[1] += p.v[1] * dt; p.p[2] += p.v[2] * dt; }
     }
     this.puffs = this.puffs.filter((p) => p.age < p.life);
-    if (this.blastAge >= 0) { this.blastAge += dt; this.flash = Math.exp(-this.blastAge * 7); if (this.flash < 0.01) this.flash = 0; }
+    if (this.blastAge >= 0) this.blastAge += dt;
     if (this.formAge >= 0) this.formAge += dt;
   }
 

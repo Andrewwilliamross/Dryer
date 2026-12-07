@@ -17,25 +17,27 @@ export class Chassis {
   }
 
   // bass sets drum and motor speed even after the blast, so the freed parts keep turning in the exploded view
-  updateDrive(bus, dt) {
+  updateDrive(bus, dt, t = bus.t) {
     const v = bus.values;
-    this.drumW = 10.8 * v.bass * (1 + 0.3 * v.stress * v.stress * Math.sin(bus.t * 23) * (this.active ? 1 : 0));
+    this.drumW = 10.8 * v.bass * (1 + 0.3 * v.stress * v.stress * Math.sin(t * 23) * (this.active ? 1 : 0));
     this.motorW = this.drumW * 4.5;
     this.drumAngle += this.drumW * dt;
     this.phase += this.drumW * 3 * dt;
   }
 
-  update(bus, dt, rng, frame) {
-    this.updateDrive(bus, dt);
+  // t is the simulation clock and `rattle` says whether the jitter is re-rolled on this step; both default to
+  // the song clock, and differ from it only while the director is slowing, freezing or speeding the physics
+  update(bus, dt, rng, frame, t = bus.t, rattle = frame % 2 === 0) {
+    this.updateDrive(bus, dt, t);
     if (!this.active) { this.vel = [0, 0, 0]; this.accel = 0; return; }
-    const v = bus.values, s = v.stress, run = clamp(v.bass * 2.5, 0, 1), t = bus.t;
+    const v = bus.values, s = v.stress, run = clamp(v.bass * 2.5, 0, 1);
     // hop
     const a = -900 * this.y - 34 * this.vy + 950 * v.kick;
     this.vy += a * dt; this.y += this.vy * dt;
     if (this.y < 0) { this.y = 0; this.vy = Math.abs(this.vy) * 0.3; }
     this.accel = Math.abs(a) / 386;
     // rattle, re-rolled 30 times a second
-    if (frame % 2 === 0) {
+    if (rattle) {
       const j = 0.015 * run + 0.3 * s * s + 0.12 * v.kick;
       this.jx = (rng() * 2 - 1) * j; this.jy = rng() * j * 0.6; this.jz = (rng() * 2 - 1) * j;
     }

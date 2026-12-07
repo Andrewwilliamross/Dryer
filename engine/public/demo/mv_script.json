@@ -1,0 +1,256 @@
+{
+  "version": 1,
+  "title": "VOGUE / dryer, final cut v1",
+  "notes": "Written for Dryer_Vogue-audiosample (129 BPM, 188 s, one bar = 1.86 s). Bars and beats count from 0. Every act starts on a marker and everything inside it is written relative to that marker, so an act can be retimed by moving one line. A reassemble must start at least 7 s (4 bars here) before the rearm that follows it, or parts snap home.",
+
+  "phases": { "T_RUN": 3.0 },
+
+  "markers": {
+    "intro":    "start",
+    "verse1":   "section:verse",
+    "drop1":    "section:drop",
+    "kicks1":   "drop1 + 8bar",
+    "home1":    "drop1 + 20bar",
+    "break1":   "section:breakdown",
+    "drop2":    "section:drop:1",
+    "boom2":    "drop2 + 4bar",
+    "kicks2":   "boom2 + 3bar",
+    "home2":    "boom2 + 9bar",
+    "break2":   "section:breakdown:1",
+    "arm3":     "home2 + 4bar",
+    "verse2":   "section:verse:1",
+    "drop3":    "section:drop:2",
+    "verse3":   "section:verse:2",
+    "climax":   "T_BOOM",
+    "tail":     "climax + 4bar",
+    "kick4":    "climax + 8bar",
+    "pile":     "climax + 10bar",
+    "lift":     "climax + 13bar",
+    "break3":   "section:breakdown:2",
+    "outro":    "section:outro",
+    "arm4":     "outro + 4bar"
+  },
+
+  "events": [
+    { "at": "verse1 + 2bar",  "type": "latch" },
+    { "at": "drop1",          "type": "blast" },
+    { "at": "home1",          "type": "reassemble" },
+    { "at": "drop2",          "type": "rearm" },
+
+    { "at": "drop2 + 2bar",   "type": "latch" },
+    { "at": "drop2 + 3bar",   "type": "sock" },
+    { "at": "boom2",          "type": "blast" },
+    { "at": "home2",          "type": "reassemble" },
+    { "at": "arm3",           "type": "rearm" },
+
+    { "at": "T_LATCH",        "type": "latch" },
+    { "at": "T_SOCK",         "type": "sock" },
+    { "at": "climax",         "type": "blast" },
+    { "at": "kick4",          "type": "blast" },
+    { "at": "pile",           "type": "drop" },
+    { "at": "lift",           "type": "form" },
+    { "at": "outro",          "type": "reassemble" },
+    { "at": "arm4",           "type": "rearm" }
+  ],
+
+  "camera": [
+    { "start": "intro", "end": "verse1", "from": { "preset": "closeup_drum", "zoom": 0.8 }, "to": { "preset": "closeup_drum", "zoom": 1.25, "yaw": "+0.3" }, "ease": "inout" },
+    { "start": "verse1", "end": "verse1 + 2bar", "from": { "preset": "closeup_door", "yaw": 0.75 }, "to": { "preset": "closeup_door", "yaw": 0.4 } },
+    { "start": "verse1 + 2bar", "to": "closeup_panel", "orbitSpeed": 0.07 },
+    { "start": "verse1 + 3bar", "end": "drop1 - 0.3", "to": "hero", "ease": "inout" },
+
+    { "start": "drop1", "end": "drop1 + 4bar", "from": "debris", "to": { "preset": "debris", "yaw": "+6.2832", "pitch": 0.42 }, "ease": "inout" },
+    { "start": "drop1 + 4bar", "end": "drop1 + 6bar", "to": "exp", "ease": "inout" },
+    { "start": "kicks1", "to": { "preset": "low_angle", "zoom": 0.6 }, "orbitSpeed": 0.25 },
+    { "start": "kicks1 + 2bar", "end": "kicks1 + 4bar", "to": { "preset": "side", "fit": 62 }, "ease": "inout" },
+    { "start": "kicks1 + 4bar", "to": { "preset": "top_down", "fit": 72 }, "orbitSpeed": 0.2 },
+    { "start": "kicks1 + 6bar", "end": "kicks1 + 8bar", "to": { "preset": "rear", "fit": 62 }, "ease": "inout" },
+    { "start": "kicks1 + 8bar", "to": { "preset": "debris", "zoom": 0.8 }, "orbitSpeed": 0.3 },
+    { "start": "kicks1 + 9.5bar", "end": "kicks1 + 11.5bar", "to": "exp", "ease": "inout" },
+
+    { "start": "home1", "end": "home1 + 3bar", "to": "hero", "ease": "inout" },
+    { "start": "home1 + 3bar", "end": "drop2", "to": { "preset": "hero", "yaw": "+0.5", "zoom": 1.25 } },
+
+    { "start": "drop2", "to": "low_angle", "orbitSpeed": 0.12 },
+    { "start": "drop2 + 2bar - 0.3", "to": "closeup_door" },
+    { "start": "drop2 + 3bar - 0.2", "to": { "preset": "low_angle", "yaw": -0.5 }, "orbitSpeed": -0.1 },
+    { "start": "boom2", "end": "boom2 + 4.4", "from": { "preset": "low_angle", "zoom": 0.7 }, "to": { "preset": "low_angle", "zoom": 0.5, "yaw": "+2.8", "pitch": 0.3 }, "ease": "inout" },
+    { "start": "boom2 + 2.5bar", "end": "kicks2", "to": { "preset": "side", "fit": 56 }, "ease": "inout" },
+    { "start": "kicks2", "to": { "preset": "side", "fit": 56 }, "orbitSpeed": 0.14 },
+    { "start": "kicks2 + 2bar", "to": { "preset": "top_down", "fit": 68 }, "orbitSpeed": 0.18 },
+    { "start": "kicks2 + 4bar", "to": { "preset": "rear", "fit": 54, "pitch": 0.1 }, "orbitSpeed": -0.16 },
+
+    { "start": "home2", "end": "home2 + 3bar", "to": "hero", "ease": "inout" },
+    { "start": "home2 + 3bar", "end": "arm3", "to": { "preset": "hero", "yaw": "-0.4", "zoom": 1.2 } },
+
+    { "start": "arm3", "end": "verse2 + 1bar", "from": "closeup_panel", "to": { "preset": "closeup_panel", "yaw": "+0.45" } },
+    { "start": "verse2 + 1bar", "end": "verse2 + 2.5bar", "from": { "preset": "side", "zoom": 1.7 }, "to": { "preset": "side", "zoom": 1.7, "yaw": "+0.3" } },
+    { "start": "verse2 + 2.5bar", "end": "drop3", "from": { "preset": "closeup_drum", "zoom": 0.7 }, "to": { "preset": "closeup_drum", "zoom": 1.1 }, "ease": "in" },
+
+    { "start": "drop3", "end": "drop3 + 3bar", "from": "closeup_door", "to": { "preset": "closeup_door", "yaw": "-0.6" } },
+    { "start": "drop3 + 3bar", "end": "drop3 + 5bar", "from": { "preset": "rear", "zoom": 1.5 }, "to": { "preset": "rear", "zoom": 1.5, "yaw": "+1.3" } },
+    { "start": "drop3 + 5bar", "to": "low_angle", "orbitSpeed": 0.22 },
+    { "start": "verse3", "end": "T_LATCH - 0.4", "from": "closeup_panel", "to": "hero", "ease": "inout" },
+    { "start": "T_LATCH - 0.4", "to": "closeup_door", "orbitSpeed": -0.08 },
+    { "start": "T_SOCK - 0.4", "to": { "preset": "closeup_drum", "zoom": 0.6 } },
+    { "start": "T_SOCK + 1.6", "end": "climax - 0.2", "to": "hero", "ease": "in" },
+
+    { "start": "climax", "end": "tail", "from": "debris", "to": { "preset": "debris", "yaw": "+6.2832", "pitch": 0.5 }, "ease": "inout" },
+    { "start": "tail", "end": "tail + 2bar", "to": "exp", "ease": "inout" },
+    { "start": "kick4", "to": { "preset": "low_angle", "zoom": 0.55 }, "orbitSpeed": 0.3 },
+    { "start": "pile", "to": { "preset": "top_down", "fit": 80 }, "orbitSpeed": 0.14 },
+    { "start": "pile + 1.5bar", "end": "lift", "from": { "preset": "side", "fit": 46, "pitch": 0.05, "tg": [0, 10, 0] }, "to": { "preset": "side", "fit": 46, "pitch": 0.05, "tg": [0, 10, 0], "yaw": "+0.5" } },
+    { "start": "lift", "end": "break3", "to": "exp", "ease": "inout" },
+    { "start": "break3", "end": "break3 + 3bar", "to": { "preset": "exp", "yaw": "+0.75", "pitch": "+0.12" }, "ease": "inout" },
+    { "start": "break3 + 3bar", "end": "outro", "to": { "preset": "exp", "yaw": "-0.55", "zoom": 1.25 }, "ease": "inout" },
+
+    { "start": "outro", "end": "outro + 3.5bar", "to": "asm", "ease": "inout" },
+    { "start": "arm4", "end": "end", "to": { "preset": "closeup_drum", "zoom": 0.85 }, "ease": "inout" }
+  ],
+
+  "tracks": {
+    "stress": {
+      "base": "auto",
+      "mod": [
+        { "source": "curves.rms", "amount": 0.3, "range": ["drop3", "verse3 + 2bar"], "fade": 2.5 }
+      ]
+    },
+    "timeScale": {
+      "keys": [
+        { "t": "drop1 - 0.05", "v": 1 },
+        { "t": "drop1 + 0.3",  "v": 0.12, "ease": "out" },
+        { "t": "drop1 + 3.6",  "v": 0.12 },
+        { "t": "drop1 + 4.1",  "v": 0 },
+        { "t": "drop1 + 5.7",  "v": 0 },
+        { "t": "drop1 + 7.0",  "v": 1, "ease": "in" },
+
+        { "t": "boom2 - 0.05", "v": 1 },
+        { "t": "boom2 + 0.3",  "v": 0.25, "ease": "out" },
+        { "t": "boom2 + 1.3",  "v": 0.25 },
+        { "t": "boom2 + 1.7",  "v": 0 },
+        { "t": "boom2 + 3.6",  "v": 0 },
+        { "t": "boom2 + 4.4",  "v": 1, "ease": "in" },
+
+        { "t": "climax - 0.05", "v": 1 },
+        { "t": "climax + 0.3",  "v": 0.1, "ease": "out" },
+        { "t": "climax + 3.4",  "v": 0.1 },
+        { "t": "climax + 5.6",  "v": 1.4, "ease": "in" },
+        { "t": "climax + 8.6",  "v": 1.4 },
+        { "t": "climax + 9.6",  "v": 1 }
+      ]
+    },
+    "asciiDensity": {
+      "keys": [
+        { "t": "intro",          "v": 1.3 },
+        { "t": "verse1 + 3bar",  "v": 1.3 },
+        { "t": "drop1 - 0.02",   "v": 1.1 },
+        { "t": "drop1 + 0.1",    "v": 0.26, "ease": "out" },
+        { "t": "drop1 + 4",      "v": 0.6 },
+        { "t": "drop1 + 7.2",    "v": 1.25 },
+        { "t": "kicks1",         "v": 1.1 },
+        { "t": "home1",          "v": 1 },
+
+        { "t": "boom2 - 0.02",   "v": 1 },
+        { "t": "boom2 + 0.1",    "v": 0.22, "ease": "out" },
+        { "t": "boom2 + 1.7",    "v": 0.5 },
+        { "t": "boom2 + 4.4",    "v": 1 },
+        { "t": "home2 + 1bar",   "v": 1 },
+
+        { "t": "arm3",           "v": 1.2 },
+        { "t": "drop3",          "v": 1.1 },
+        { "t": "climax - 0.02",  "v": 1 },
+        { "t": "climax + 0.12",  "v": 0.18, "ease": "out" },
+        { "t": "climax + 3.4",   "v": 0.45 },
+        { "t": "tail",           "v": 1.1 },
+        { "t": "kick4 - 0.02",   "v": 1 },
+        { "t": "kick4 + 0.1",    "v": 0.3, "ease": "out" },
+        { "t": "kick4 + 1bar",   "v": 0.9 },
+        { "t": "pile - 0.02",    "v": 0.9 },
+        { "t": "pile + 0.1",     "v": 0.3, "ease": "out" },
+        { "t": "pile + 1.5bar",  "v": 0.85 },
+        { "t": "lift",           "v": 0.8 },
+        { "t": "break3",         "v": 1.25 },
+        { "t": "outro",          "v": 1.1 },
+        { "t": "arm4",           "v": 1.3 }
+      ],
+      "lfo": [
+        { "range": ["break1", "drop2"],        "period": "1bar", "min": 0.5,  "max": 1.2,  "fade": 0.9 },
+        { "range": ["boom2 + 2.5bar", "home2"], "period": "2bar", "min": 0.42, "max": 1.0,  "fade": 1.0 },
+        { "range": ["tail + 1bar", "kick4"],   "period": "1bar", "min": 0.55, "max": 1.15, "fade": 0.8 },
+        { "range": ["break3", "outro"],        "period": "2bar", "min": 0.4,  "max": 1.25, "fade": 1.5 }
+      ],
+      "mod": [
+        { "source": "curves.kick_transient", "amount": -0.32, "range": ["arm3", "drop3"] },
+        { "source": "curves.kick_transient", "amount": -0.2,  "range": ["drop3", "climax - 0.5"] }
+      ]
+    }
+  },
+
+  "rules": [
+    {
+      "range": [11.0, 30.0],
+      "trigger": { "source": "curves.vocals", "edge": "rising", "threshold": 0.45, "cooldown": 0.6 },
+      "action": { "type": "camera_orbit_kick", "dyaw": 0.35, "alternate": true, "dur": 0.35, "decay": 1.4, "blast": false }
+    },
+    {
+      "range": ["drop1 + 6bar", "kicks1 - 0.5"],
+      "trigger": { "source": "grid.beats", "every": 2 },
+      "action": { "type": "density_pulse", "amount": 0.68, "attack": 0.03, "hold": 0.04, "release": 0.35 }
+    },
+    {
+      "range": ["kicks1 - 0.1", "kicks1 + 8.5bar"],
+      "trigger": { "source": "grid.downbeats", "every": 4, "offset": 1 },
+      "action": { "type": "blast" }
+    },
+    {
+      "range": ["kicks1 - 0.1", "kicks1 + 8.5bar"],
+      "trigger": { "source": "grid.downbeats", "every": 4, "offset": 1 },
+      "action": { "type": "time_scale_dip", "to": 0.2, "attack": 0.05, "hold": 0.5, "release": 0.7 }
+    },
+    {
+      "range": ["kicks1 - 0.1", "kicks1 + 8.5bar"],
+      "trigger": { "source": "grid.downbeats", "every": 4, "offset": 1 },
+      "action": { "type": "density_pulse", "to": 0.3, "attack": 0.04, "hold": 0.3, "release": 0.9 }
+    },
+    {
+      "range": ["kicks2 - 0.1", "kicks2 + 4.5bar"],
+      "trigger": { "source": "grid.downbeats", "every": 2 },
+      "action": { "type": "blast" }
+    },
+    {
+      "range": ["kicks2 - 0.1", "kicks2 + 4.5bar"],
+      "trigger": { "source": "grid.downbeats", "every": 2 },
+      "action": { "type": "time_scale_dip", "to": 0.3, "attack": 0.04, "hold": 0.25, "release": 0.5 }
+    },
+    {
+      "range": ["drop3", "climax - 0.5"],
+      "trigger": { "source": "curves.snare_transient", "edge": "rising", "threshold": 0.6, "cooldown": "1b" },
+      "action": { "type": "spark", "n": 14 }
+    },
+    {
+      "range": ["drop3", "climax - 0.5"],
+      "trigger": { "source": "curves.perc_transient", "edge": "rising", "threshold": 0.6, "cooldown": "2b" },
+      "action": { "type": "spark", "n": 8 }
+    },
+    {
+      "range": ["verse3", "climax - 1"],
+      "trigger": { "source": "curves.snare_transient", "edge": "rising", "threshold": 0.8, "cooldown": "1bar" },
+      "action": { "type": "screw" }
+    },
+    {
+      "range": ["tail", "kick4 - 0.5"],
+      "trigger": { "source": "curves.vocals", "edge": "rising", "threshold": 0.6, "cooldown": "1bar" },
+      "action": { "type": "camera_orbit_kick", "dyaw": 0.22, "alternate": true, "dur": 0.4, "decay": 1.2 }
+    },
+    {
+      "range": ["kick4 - 0.1", "kick4 + 0.5"],
+      "trigger": { "source": "grid.downbeats" },
+      "action": { "type": "time_scale_dip", "to": 0.2, "attack": 0.05, "hold": 0.6, "release": 0.8 }
+    }
+  ],
+
+  "mods": {
+    "sway": { "amount": 0.05 },
+    "shimmer": false
+  }
+}

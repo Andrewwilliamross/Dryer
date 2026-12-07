@@ -108,13 +108,16 @@ export class CameraRig {
     return { tg, D, yaw, pitch: lerp(A[4], B[4], u), k: lerp(A[5], B[5], u) };
   }
 
-  update(t, frame, bus) {
+  // over: a pose { tg, D, yaw, pitch, k } that replaces the keyframed one for this frame (the music-video director's
+  // camera). It is taken as given each frame and nothing of it is kept, so a seek backward cannot find it stale.
+  // extra: more shake, as a fraction of the picture height.
+  update(t, frame, bus, over = null, extra = 0) {
     const v = bus.values, coming = this.fly && this.fly.home;
-    if (!this.free || coming) this.dir = this.directed(t, bus);
+    if (!this.free || coming) this.dir = over || this.directed(t, bus);
     const S = this.free || this.dir;
     // shake hooks: every kick, and the blast itself
     const post = t > this.blastT && this.blastT > 0 && t < TL.T_RE;
-    const PH = this.grid.PH, sk = PH * (0.012 * v.kick + 0.004 * v.stress * v.stress * v.stress * (post ? 0 : 1) + (t >= this.blastT ? 0.05 * Math.exp(-(t - this.blastT) * 3.2) : 0));
+    const PH = this.grid.PH, sk = PH * (0.012 * v.kick + 0.004 * v.stress * v.stress * v.stress * (post ? 0 : 1) + (t >= this.blastT ? 0.05 * Math.exp(-(t - this.blastT) * 3.2) : 0) + extra);
     this.shake = sk;
     this.pose = this.make(S.tg, S.D, S.yaw, S.pitch, S.k, sh(frame * 2.1) * sk, sh(frame * 2.1 + 9) * sk);
     return this.pose;
