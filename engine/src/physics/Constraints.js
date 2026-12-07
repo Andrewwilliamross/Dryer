@@ -25,8 +25,11 @@ export class Constraints {
   }
   attachScrew(p) {
     const j = this.world.createImpulseJoint(this.R.JointData.fixed(V(p.home), ID_Q, V([0, 0, 0]), ID_Q), this.chassisBody, p.body, true);
-    // the reference popped each screw at a set moment; the same order is kept as a strength threshold on stress
-    this.screws.push({ part: p, joint: j, alive: true, strength: wear(p.pop) });
+    // the reference popped each screw at a set moment; the same order is kept as a strength threshold on stress.
+    // It is worked out once, on the timeline the machine is built with, and kept on the part: a driver that later
+    // retimes the lifecycle (a track with its own phases) changes when the stress arrives, not how much a screw
+    // can take. Worked out again after a retime, every screw would give way at almost no stress at all.
+    this.screws.push({ part: p, joint: j, alive: true, strength: (p.strength ??= wear(p.pop)) });
   }
   attachDoor(p) {
     const jd = this.R.JointData.revolute(V(p.home), V([0, 0, 0]), V([0, 1, 0]));
