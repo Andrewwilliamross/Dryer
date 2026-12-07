@@ -133,6 +133,8 @@ Mounted parts collide with nothing because they start nested inside one another,
 
 Triggers: `triggerSpark(n)`, `popScrew()`, `triggerBlast()`, `pushFault(label)`, `breakLatch()`, `ejectSock()`, `reassemble()`.
 
+A track handed to `loadTrack` can carry the same triggers as `events`, each `{ t, type }` with `type` one of `spark` (with `n`), `screw`, `latch`, `sock`, `blast`, `reassemble` and `fault` (with `label`, which goes through `pushFault` into the HUD's log); a track with events of its own silences the default lifecycle's. Its `phases` retime the whole lifecycle, `T_END` (the length of the loop) included. Retiming changes when the stress arrives, not how much each screw can take: that is settled when the machine is built. `../dryer-audio-encoder` writes such a track from a song (`--engine-track`).
+
 Three ways to plug an audio system in, none of which touch the rest of the engine:
 
 ```js

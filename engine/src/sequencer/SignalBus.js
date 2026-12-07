@@ -63,7 +63,8 @@ export class TrackDriver {
     const tr = this.track, own = !!tr.events, v = this.base.sample(t, frame, own ? MUTE : bus);
     const f = tr.frames && tr.frames[Math.min(tr.frames.length - 1, Math.floor(t * (tr.fps || FPS)))];
     if (f) for (const k of CHANNELS) if (typeof f[k] === 'number') v[k] = f[k];
-    if (own) for (const e of tr.events) if (this.prev < e.t && t >= e.t) bus.fire(e.type, e);
+    // a fault goes through pushFault, which is what puts it in the log the HUD draws; the rest are plain triggers
+    if (own) for (const e of tr.events) if (this.prev < e.t && t >= e.t) { if (e.type === 'fault') bus.pushFault(e.label ?? 'FAULT'); else bus.fire(e.type, e); }
     this.prev = t;
     return v;
   }
