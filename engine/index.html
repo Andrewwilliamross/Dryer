@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>Dryer ASCII engine</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none}
+body{display:flex;align-items:center;justify-content:center;touch-action:manipulation}
+#stage{position:relative;line-height:0}
+#stage canvas{display:block;image-rendering:pixelated}
+#hud{position:absolute;left:0;top:0;pointer-events:none}
+#err{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:#bbb;font:14px ui-monospace,Menlo,Consolas,monospace;padding:24px;text-align:center}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl" aria-label="Greyscale ASCII animation: a gas tumble dryer runs, wears out, shakes itself apart, explodes into a labelled exploded view of its parts, and reassembles."></canvas>
+  <canvas id="hud"></canvas>
+</div>
+<div id="err"></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

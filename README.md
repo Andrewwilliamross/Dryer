@@ -1,0 +1,31 @@
+# Dryer
+
+A gas tumble dryer that runs, wears out, shakes itself apart, explodes into a labelled exploded view of its internals, and reassembles, drawn entirely in greyscale ASCII on a black background.
+
+Two implementations of the same machine (60 parts, 10,500 triangles, 2,223 detail lines):
+
+| folder | what it is |
+| --- | --- |
+| `standalone/` | The original: no dependencies, no build. A software 3D rasteriser in one script, every frame a pure function of time. Open `dryer.html` in a browser. |
+| `engine/` | The modular GPU version: Three.js geometry, Rapier3D rigid bodies with breakable joints, a WebGL ASCII post-processing shader, and a `SignalBus` an audio system can drive. A Vite project; see `engine/README.md`. |
+
+## standalone/
+
+- `dryer.html`: outlines in line-like punctuation, flat areas in a density ramp.
+- `dryer-alphabets.html`: the same machine with every part drawn from its own alphabet (capitals, lowercase, digits, hex, brackets, maths signs and so on), so identical parts such as the four drum rollers or the two cabinet sides appear in different characters.
+- `dryer.js`: the renderer both pages share.
+
+`SPACE` pauses, the arrow keys scrub, `?t=21.3` opens paused on a moment, `?cols=360` sets the density.
+
+`node standalone/test/dryer.test.cjs` (needs Playwright with Chromium) checks both pages: greyscale-only pixels, ASCII-only cells, determinism, a seamless loop, and that identical parts in the alphabets page really are drawn in different characters.
+
+## engine/
+
+```
+cd engine
+npm install
+npm run dev        # http://localhost:5173
+npm run build
+npm run verify     # end-to-end checks (needs Playwright + Chromium)
+npm run video      # preview.mp4, 12 s at 60 fps (needs Playwright + ffmpeg)
+```

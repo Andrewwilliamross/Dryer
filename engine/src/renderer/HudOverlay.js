@@ -1,0 +1,132 @@
+// 2D canvas laid over the WebGL picture, on the same character grid: telemetry, fault log, phase and timeline,
+// margin callouts with leader lines for the exploded view, and tags that ride on the parts during the
+// inspection pass. Everything is plain text in the same monospace cell as the picture.
+import { TL, PHASE_NAMES } from '../core/timeline.js';
+import { clamp, sm, hash } from '../core/math.js';
+
+const pad = (v, n) => String(v).padStart(n, '0');
+const bar = (v, n) => { const k = Math.round(clamp(v, 0, 1) * n); return '[' + '#'.repeat(k) + '.'.repeat(n - k) + ']'; };
+
+export class HudOverlay {
+  constructor(canvas) { this.canvas = canvas; this.ctx = canvas.getContext('2d'); this.slots = []; this.tags = []; }
+
+  resize(grid, atlas) {
+    this.grid = grid; this.atlas = atlas;
+    this.canvas.width = grid.cols * atlas.cwPx; this.canvas.height = grid.rows * atlas.chPx;
+    this.ch = new Uint8Array(grid.cols * grid.rows); this.g = new Uint8Array(grid.cols * grid.rows); this.bands = [];
+  }
+
+  // --- cell buffer ---
+  put(x, y, s, g) { const { cols, rows } = this.grid; if (y < 0 || y >= rows) return; for (let i = 0; i < s.length; i++) { const xx = x + i, c = s.charCodeAt(i); if (xx < 0 || xx >= cols || c < 32 || c > 126) continue; this.ch[y * cols + xx] = c; this.g[y * cols + xx] = g; } }
+  putR(x, y, s, g) { this.put(x - s.length + 1, y, s, g); }
+  band(y) { this.bands.push(y); }
+
+  // margin callouts are laid out once per resize, against the nominal exploded-view camera
+  layout(machine, rig) {
+    const { cols, rows, topRows, botRows } = this.grid, pose = rig.explodedPose(), short = cols < 200, L = [], R = [];
+    const list = machine.parts.filter((p) => p.label && !p.follow);
+    this.tags = list.filter((p) => p.name !== 'base').map((p) => ({ p, text: p.label.slice(0, 5) + p.sl }));
+    const keep = cols >= 100 ? list : list.filter((p) => /DRUM$|MOTOR|BLOWER W|VALVE|BELT|DOOR|SOCK|TOP|FUNNEL|REAR P/.test(p.sl));
+    for (const p of keep) {
+      const s = rig.project([p.tg[0] + p.c[0], p.tg[1] + p.c[1], p.tg[2] + p.c[2]], pose);
+      (s.x / 3 < cols / 2 ? L : R).push({ p, sy: s.y / 6, text: short ? p.sl : p.label });
+    }
+    this.slots = [];
+    const place = (A, left) => {
+      A.sort((a, b) => a.sy - b.sy); const top = topRows + 1, bot = rows - botRows - 2, gap = A.length * 2 > bot - top ? 1 : 2; let prev = top - gap;
+      for (const s of A) { s.row = Math.max(prev + gap, Math.round(s.sy)); prev = s.row; }
+      for (let i = A.length - 1; i >= 0 && prev > bot; i--) A[i].row = Math.min(A[i].row, bot - (A.length - 1 - i) * gap);
+      A.forEach((s) => { s.left = left; this.slots.push(s); });
+    };
+    place(L, true); place(R, false);
+    this.slots.sort((a, b) => a.row - b.row).forEach((s, i) => { s.order = i; });
+  }
+
+  anchor(p, rig) { const v = p.group.localToWorld(p.group.position.clone().set(p.c[0], p.c[1], p.c[2])), s = rig.project([v.x, v.y, v.z]); return s.z < 4 ? null : { x: Math.round(s.x / 3), y: Math.round(s.y / 6) }; }
+
+  labels(t, rig) {
+    const { cols, rows, topRows } = this.grid;
+    if (t > TL.T_TOUR + 0.9 && t < TL.T_RE + 1.2) {            // inspection pass: tags ride with the parts
+      const fd = sm(TL.T_TOUR + 0.9, TL.T_TOUR + 1.6, t) * (1 - sm(TL.T_RE + 0.4, TL.T_RE + 1.2, t)), used = [];
+      for (const s of this.tags) {
+        const a = this.anchor(s.p, rig); if (!a) continue; const tx = a.x + 3, ty = a.y - 2;
+        if (a.x < 4 || tx + s.text.length > cols - 2 || ty < topRows + 1 || a.y > rows - 4) continue;
+        if (used.some((u) => Math.abs(u[1] - ty) < 3 && tx < u[2] + 5 && tx + s.text.length > u[0] - 5)) continue; used.push([tx, ty, tx + s.text.length]);
+        this.put(tx - 1, ty, ' ' + s.text + ' ', Math.floor(235 * fd)); this.put(a.x + 1, a.y - 1, '/', Math.floor(160 * fd)); this.put(a.x, a.y, 'o', Math.floor(255 * fd));
+      }
+      return;
+    }
+    if (t < TL.T_LAB - 0.6 || t > TL.T_TOUR + 0.9) return;
+    const fade = 1 - sm(TL.T_TOUR, TL.T_TOUR + 0.9, t);
+    for (const s of this.slots) {
+      const a = t - (TL.T_LAB - 0.6) - s.order * 0.11; if (a <= 0) continue;
+      const n = Math.min(s.text.length, Math.floor(a * 60)), g = Math.floor((cols < 100 ? 170 : 215) * fade), lx = s.left ? 1 : cols - 2;
+      this.put(s.left ? lx : lx - s.text.length + 1, s.row, s.text.slice(0, n), g);
+      if (n < s.text.length || cols < 100) continue;
+      const an = this.anchor(s.p, rig); if (!an) continue;
+      let x = s.left ? lx + s.text.length + 1 : lx - s.text.length - 1, y = s.row; const dir = s.left ? 1 : -1;
+      if ((an.x - x) * dir < 2) continue;
+      const dy = an.y - y, diag = Math.min(Math.abs(dy), Math.abs(an.x - x)), hl = Math.abs(an.x - x) - diag, sy = dy > 0 ? 1 : -1, lg = Math.floor(95 * fade);
+      const dot = (xx, yy, c) => { if (xx >= 0 && yy >= 0 && xx < cols && yy < rows && !this.ch[yy * cols + xx]) this.put(xx, yy, c, lg); };
+      for (let i = 0; i < hl; i++) { if (i % 2 === 0) dot(x, y, '.'); x += dir; }
+      for (let i = 0; i < diag; i++) { y += sy; dot(x, y, dir * sy > 0 ? '\\' : '/'); x += dir; }
+      while (y !== an.y) { y += sy; dot(x - dir, y, '|'); }
+      this.put(an.x, an.y, 'o', Math.floor(255 * fade));
+    }
+  }
+
+  // state: { t, paused, bus, rig, physics, screwCount }
+  draw(state) {
+    const { t, bus, rig, physics } = state, { cols, rows } = this.grid, v = bus.values, big = cols >= 120, ph = v.phase, G = 200, D = 120;
+    this.ch.fill(0); this.g.fill(0); this.bands = [];
+    const pre = physics.chassis.active, s = v.stress;
+    // percussion and the last moments before the blast scramble the read-outs
+    const pr = pre ? 0.3 * sm(0.86, 1, s) + 0.3 * v.snare * Math.max(v.other_perc, 0.4) : 0, fr = Math.floor(t * 20);
+    const glitch = (str) => { if (pr <= 0) return str; let o = ''; for (let i = 0; i < str.length; i++) o += hash(fr * 3.1 + i * 7.7 + str.length) < pr && str[i] !== ' ' ? String.fromCharCode(33 + Math.floor(hash(fr + i * 3.3) * 93)) : str[i]; return o; };
+    this.band(0); this.band(1); this.band(rows - 1); if (pre && t >= TL.T_RUN) this.band(2);
+    this.put(1, 0, big ? 'TUMBLE DRYER / GAS / 7.4 CU.FT / FRONT LOAD' : 'GAS TUMBLE DRYER', G);
+    this.putR(cols - 2, 0, (big ? 'PHASE ' : '') + (ph + 1) + '/6 ' + PHASE_NAMES[ph], ph === 2 && Math.floor(t * 4) % 2 ? 255 : G);
+    const run = clamp((t - TL.T_RUN) / (TL.T_BOOM - TL.T_RUN), 0, 1), cyc = Math.floor(14212 * Math.pow(run, 3.2)), rpm = Math.abs(physics.drumRpm());
+    if (pre) {
+      const g = 0.2 * clamp(v.bass * 2.5, 0, 1) + 8.4 * s * s * s + 2 * v.kick, tmp = 21 + 37 * sm(1, 5, t) + 140 * s * s;
+      if (t < TL.T_RUN) {
+        const steps = ['ROM', 'DRUM MOTOR', 'GAS VALVE', 'IGNITER', 'THERMISTOR', 'DOOR SWITCH'], k = Math.min(steps.length, Math.floor((t / TL.T_RUN) * (steps.length + 1)));
+        this.put(1, 1, ('SELF TEST ' + steps.slice(0, k).map((x) => x + ' OK').join('  ')).slice(0, cols - 3), D);
+      } else {
+        this.put(1, 1, glitch('CYCLE ' + pad(cyc, 5) + '   YEARS ' + (cyc / 1250).toFixed(1).padStart(4) + '   DRUM ' + rpm.toFixed(0).padStart(3) + ' RPM'), G);
+        this.put(1, 2, glitch('EXH ' + tmp.toFixed(0).padStart(3) + ' C   VIB ' + g.toFixed(1) + ' G ' + (big ? bar(g / 8.6, 12) + '   BELT WEAR ' + bar(Math.pow(s, 0.7), 12) : '')), D + 30);
+      }
+      const nmax = cols >= 100 ? 7 : 3;
+      bus.faults.slice(-nmax).forEach((f, i, a) => { const fresh = t - f.t < 0.6 && Math.floor(t * 10) % 2; this.putR(cols - 2, 2 + i, ' ' + f.label, fresh ? 255 : i === a.length - 1 ? 210 : 110); });
+    } else if (t < TL.T_LAB) this.put(1, 1, 'CYCLE ' + pad(cyc, 5) + '   DRUM ' + rpm.toFixed(0).padStart(3) + ' RPM   CONTAINMENT LOST', Math.floor(t * 6) % 2 ? 255 : G);
+    else if (t < TL.T_RE) {
+      this.put(1, 1, (big ? 'FIG.1  ' : '') + 'CABINET, DRUM, DRIVE AND BURNER ASSEMBLIES', D + 30);
+      const a = t - TL.T_LAB - 2.2;
+      if (a > 0 && big) {
+        const s1 = 'CAUSE OF FAILURE   14,212 CYCLES / 11.4 YEARS / LINT SERVICE: NEVER', s2 = 'ASSEMBLIES 26   FASTENERS ' + state.screwCount + '   SERVICEABLE 0';
+        this.band(rows - 3); this.band(rows - 2); this.put(1, rows - 3, s1.slice(0, Math.floor(a * 45)), D + 20); this.put(1, rows - 2, s2.slice(0, Math.max(0, Math.floor((a - 1.6) * 45))), D + 20);
+      }
+    } else { const d = t > TL.T_RE + 3.9; this.put(1, 1, d ? 'REASSEMBLED.  RETURNED TO SERVICE.  CYCLE 00000' : 'REASSEMBLING...  TORQUE ' + state.screwCount + ' FASTENERS', d && Math.floor(t * 4) % 2 ? 255 : G); }
+    // timeline
+    const n = cols - (big ? 34 : 4), pos = Math.floor((t / TL.T_END) * n), marks = [TL.T_RUN, TL.T_FAIL, TL.T_BOOM, TL.T_LAB, TL.T_TOUR, TL.T_RE].map((x) => Math.floor((x / TL.T_END) * n));
+    let tl = ''; for (let i = 0; i < n; i++) tl += i === pos ? '>' : marks.includes(i) ? '|' : i < pos ? '=' : '.';
+    this.put(1, rows - 1, '[' + tl + ']', D); if (big) this.putR(cols - 2, rows - 1, (state.paused ? 'PAUSED  ' : '') + 'SPACE PAUSE  </> SCRUB', 90);
+    this.labels(t, rig);
+    this.paint();
+  }
+
+  paint() {
+    const { cols, rows } = this.grid, { cwPx, chPx, font, baseline } = this.atlas, c = this.ctx;
+    c.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    c.fillStyle = '#000'; for (const y of this.bands) c.fillRect(0, y * chPx, this.canvas.width, chPx);
+    // text sits on its own black cell so the picture never shows through a letter
+    for (let i = 0; i < this.ch.length; i++) if (this.ch[i]) c.fillRect((i % cols) * cwPx, Math.floor(i / cols) * chPx, cwPx, chPx);
+    c.font = font; c.textBaseline = 'alphabetic';
+    let last = -1;
+    for (let i = 0; i < this.ch.length; i++) {
+      const ch = this.ch[i]; if (!ch || ch === 32) continue;
+      const g = this.g[i]; if (g !== last) { c.fillStyle = `rgb(${g},${g},${g})`; last = g; }
+      const s = String.fromCharCode(ch); c.fillText(s, (i % cols) * cwPx + (cwPx - c.measureText(s).width) / 2, Math.floor(i / cols) * chPx + baseline);
+    }
+  }
+}

@@ -1,0 +1,108 @@
+// Sparks, smoke, the fireball, the shock ring and the floor scorch.
+// Particles live in fixed pools that are stepped at the physics rate with a seeded generator (so a frame is
+// reproducible), and are drawn on the GPU: sparks and rings as line segments, smoke and fire as instanced
+// camera-facing discs with grain.
+import * as THREE from 'three';
+import { TL, DT } from '../core/timeline.js';
+import { sm, sh, hash, TAU, mulberry32, quatRotate } from '../core/math.js';
+import { lineMaterial, puffMaterial } from './AsciiShader.js';
+import { LAYER } from './AsciiRenderer.js';
+
+const MAX_SEG = 2600, MAX_PUFF = 360;
+const SRC = [[0, 37, -13], [9, 37, -12], [-13.6, 8, 5], [0, 25.5, 16.5], [-9, 37, -13]];   // where smoke and arcs escape the cabinet
+const STACK = ['back', 'ductR', 'bulkR', 'drum', 'bulkF', 'cover', 'gasket', 'door'];       // the exploded view's centre line
+
+export class Effects {
+  constructor(scene, shared, machine) {
+    this.machine = machine;
+    // dynamic line buffer
+    const g = this.lineGeo = new THREE.BufferGeometry();
+    this.pos = new Float32Array(MAX_SEG * 6); this.lum = new Float32Array(MAX_SEG * 2);
+    g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('lum', new THREE.BufferAttribute(this.lum, 1).setUsage(THREE.DynamicDrawUsage));
+    const lines = new THREE.LineSegments(g, lineMaterial(shared)); lines.frustumCulled = false; lines.layers.set(LAYER.LINE); scene.add(lines);
+    // floor tick marks, static
+    const fp = [], fl = [];
+    for (let x = -96; x <= 96; x += 12) for (let z = -96; z <= 96; z += 12) { fp.push(x - 1.4, 0, z, x + 1.4, 0, z, x, 0, z - 1.4, x, 0, z + 1.4); fl.push(0.26, 0.26, 0.26, 0.26); }
+    const fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3)); fg.setAttribute('lum', new THREE.Float32BufferAttribute(fl, 1));
+    const floor = new THREE.LineSegments(fg, lineMaterial(shared)); floor.layers.set(LAYER.LINE); scene.add(floor);
+    // puffs
+    const pg = this.puffGeo = new THREE.InstancedBufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); pg.setIndex([0, 1, 2, 0, 2, 3]);
+    this.pCenter = new Float32Array(MAX_PUFF * 3); this.pParam = new Float32Array(MAX_PUFF * 3);
+    pg.setAttribute('iCenter', new THREE.InstancedBufferAttribute(this.pCenter, 3).setUsage(THREE.DynamicDrawUsage));
+    pg.setAttribute('iParam', new THREE.InstancedBufferAttribute(this.pParam, 3).setUsage(THREE.DynamicDrawUsage));
+    const puffs = new THREE.Mesh(pg, puffMaterial()); puffs.frustumCulled = false; puffs.layers.set(LAYER.PUFF); scene.add(puffs);
+    this.reset();
+  }
+
+  reset() { this.rng = mulberry32(0xf1a5e); this.sparks = []; this.puffs = []; this.blastAge = -1; this.flash = 0; this.smokeAcc = 0; this.arcN = 0; this.sparkCount = 0; }
+
+  // --- emitters ---
+  spark(n, chassis) {
+    const r = this.rng, s = SRC[(this.arcN++ * 2) % 3], o = quatRotate(chassis.quat, s), p = [chassis.pos[0] + o[0], chassis.pos[1] + o[1], chassis.pos[2] + o[2]];
+    for (let i = 0; i < n; i++) this.sparks.push({ p: p.slice(), v: [(r() * 2 - 1) * 22, 10 + r() * 26, (r() * 2 - 1) * 22], age: 0, life: 0.55, drag: 0, g: -90 });
+    this.sparkCount += n;
+  }
+  blast() {
+    const r = this.rng; this.blastAge = 0; this.flash = 1;
+    for (let i = 0; i < 280; i++) { const a = r() * TAU, e = (r() * 2 - 1) * 1.3, sp = 60 + 170 * r(); this.sparks.push({ p: [0, 14, 0], v: [Math.cos(a) * Math.cos(e) * sp, Math.sin(e) * sp + 45, Math.sin(a) * Math.cos(e) * sp], age: 0, life: 0.5 + 1.9 * r(), drag: 1.6, g: -52 }); }
+    for (let i = 0; i < 48; i++) { const a = r() * TAU, e = (r() * 2 - 1) * 1.1, sp = 25 + 80 * r(); this.puffs.push({ p: [0, 14, 0], v: [Math.cos(a) * Math.cos(e) * sp, Math.abs(Math.sin(e)) * sp * 0.9 + 10, Math.sin(a) * Math.cos(e) * sp], age: 0, life: 14, fire: true, seed: r() * 64 }); }
+    this.sparkCount += 280;
+  }
+
+  step(bus, chassis) {
+    const v = bus.values, r = this.rng, dt = DT;
+    // smoke: vocals, harmony and air open the taps; stress makes it thicker
+    const smoke = chassis.active ? v.air * (0.5 + 0.25 * v.vocals + 0.25 * v.other_harm) : 0;
+    this.smokeAcc += smoke * 34 * dt;
+    while (this.smokeAcc >= 1 && this.puffs.length < MAX_PUFF) {
+      this.smokeAcc--; const s = SRC[Math.floor(r() * SRC.length)], o = quatRotate(chassis.quat, s);
+      this.puffs.push({ p: [chassis.pos[0] + o[0] + (r() * 2 - 1) * 2, chassis.pos[1] + o[1] + 1, chassis.pos[2] + o[2] + (r() * 2 - 1) * 2], v: [0, 7.5, -2], age: 0, life: 2.6, fire: false, k: 0.42 * (0.4 + 0.6 * v.stress), seed: r() * 64, ph: r() * TAU });
+    }
+    // sparks: a steady crackle while the snare channel is up
+    if (chassis.active && r() < 0.35 * v.snare) this.spark(3, chassis);
+    for (const s of this.sparks) {
+      s.age += dt; s.v[1] += s.g * dt; const d = Math.exp(-s.drag * dt);
+      for (let k = 0; k < 3; k++) { s.v[k] *= d; s.p[k] += s.v[k] * dt; }
+      if (s.p[1] < 0.1) { s.p[1] = 0.1; s.v[1] = Math.abs(s.v[1]) * 0.5; }
+    }
+    this.sparks = this.sparks.filter((s) => s.age < s.life);
+    for (const p of this.puffs) {
+      p.age += dt;
+      if (p.fire) { const d = Math.exp(-2.2 * dt); for (let k = 0; k < 3; k++) { p.v[k] *= d; p.p[k] += p.v[k] * dt; } p.p[1] += 2.2 * dt; }
+      else { p.p[0] += Math.cos(p.age * 2 + p.ph) * 2.4 * dt; p.p[1] += p.v[1] * dt; p.p[2] += p.v[2] * dt; }
+    }
+    this.puffs = this.puffs.filter((p) => p.age < p.life);
+    if (this.blastAge >= 0) { this.blastAge += dt; this.flash = Math.exp(-this.blastAge * 7); if (this.flash < 0.01) this.flash = 0; }
+  }
+
+  // --- write the pools into the GPU buffers ---
+  sync(t) {
+    let n = 0; const P = this.pos, L = this.lum;
+    const seg = (a, b, c, d, e, f, l) => { if (n >= MAX_SEG) return; P.set([a, b, c, d, e, f], n * 6); L[n * 2] = L[n * 2 + 1] = l; n++; };
+    for (const s of this.sparks) { const k = 0.035 + (s.drag ? 0.01 : 0); seg(s.p[0], s.p[1], s.p[2], s.p[0] - s.v[0] * k, Math.max(0.05, s.p[1] - s.v[1] * k), s.p[2] - s.v[2] * k, 1 - 0.7 * s.age / s.life); }
+    if (this.blastAge >= 0) {
+      const a = this.blastAge, f = Math.min(1, a * 8) * (1 - sm(TL.T_RE + 3, TL.T_END, t));
+      for (let i = 0; i < 28; i++) { const an = (i / 28) * TAU + sh(i) * 0.1, r0 = 5 + 4 * hash(i + 1), r1 = 14 + 22 * hash(i + 2); seg(r0 * Math.cos(an), 0.02, r0 * Math.sin(an), r1 * Math.cos(an), 0.02, r1 * Math.sin(an), 0.42 * f); }
+      const R = 10 + 170 * (1 - Math.exp(-a * 2.6)), rl = 0.9 * Math.exp(-a * 2.2);
+      if (rl > 0.02) for (let i = 0; i < 72; i++) { const a0 = (i / 72) * TAU, a1 = ((i + 1) / 72) * TAU; seg(R * Math.cos(a0), 0.05, R * Math.sin(a0), R * Math.cos(a1), 0.05, R * Math.sin(a1), rl); }
+      // dashed centre line through the exploded stack
+      const fa = sm(2.5, 5.4, a) * (1 - sm(TL.T_RE, TL.T_RE + 1, t));
+      if (fa > 0.01) {
+        const c = STACK.map((nm) => this.machine.byName[nm].group.localToWorld(new THREE.Vector3(...this.machine.byName[nm].c)));
+        for (let i = 0; i < c.length - 1; i++) for (let k = 0; k < 12; k += 2) { const u = c[i].clone().lerp(c[i + 1], k / 12), w = c[i].clone().lerp(c[i + 1], (k + 1.1) / 12); seg(u.x, u.y, u.z, w.x, w.y, w.z, 0.5 * fa); }
+      }
+    }
+    this.lineGeo.setDrawRange(0, n * 2); this.lineGeo.attributes.position.needsUpdate = true; this.lineGeo.attributes.lum.needsUpdate = true;
+    let m = 0;
+    for (const p of this.puffs) {
+      if (m >= MAX_PUFF) break; const a = p.age; let rad, k;
+      if (p.fire) { rad = 4 + 15 * (1 - Math.exp(-1.8 * a)); k = 0.95 * Math.exp(-2.6 * a) + 0.16 * Math.exp(-0.5 * a) * sm(0, 0.3, a); }
+      else { rad = 1.6 + 3.2 * a; k = p.k * Math.sin((Math.PI * a) / p.life); }
+      if (k < 0.004) continue;
+      this.pCenter.set(p.p, m * 3); this.pParam.set([rad, k, p.seed], m * 3); m++;
+    }
+    this.puffGeo.instanceCount = m; this.puffGeo.attributes.iCenter.needsUpdate = true; this.puffGeo.attributes.iParam.needsUpdate = true;
+  }
+}

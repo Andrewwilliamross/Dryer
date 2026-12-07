@@ -1,0 +1,150 @@
+// GLSL for the whole picture pipeline.
+//
+//   scene pass     meshes -> three targets: (luminance, outline strength) | (view normal, linear depth) | (part id, face group)
+//   overlay pass   detail lines, sparks, glass highlights and smoke -> one target, depth-tested against the meshes
+//   compose pass   edge detection on depth + normals + ids, halos behind foreground parts, depth fade, effects
+//   cell pass      one texel per character cell: nine sample regions -> nearest glyph shape, or the density ramp
+//   blit pass      full resolution: glyph atlas x cell brightness
+//
+// The first three run at 3x6 samples per character cell, exactly the sampling of the CPU reference.
+import * as THREE from 'three';
+
+const V3 = { glslVersion: THREE.GLSL3 };
+const HEAD = 'precision highp float;\nprecision highp int;\n';
+
+/* ---------- scene pass ---------- */
+const PART_VS = HEAD + `
+in vec3 position; in vec3 normal; in float gid;
+uniform mat4 modelViewMatrix, projectionMatrix; uniform mat3 normalMatrix;
+out vec3 vN; out vec3 vP; flat out float vG;
+void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vP = mv.xyz; vG = gid; gl_Position = projectionMatrix * mv; }`;
+const PART_FS = HEAD + `
+layout(location = 0) out vec4 oShade; layout(location = 1) out vec4 oGeom; layout(location = 2) out vec4 oId;
+uniform vec3 uLight; uniform float uAlbedo, uId, uEdge;
+in vec3 vN; in vec3 vP; flat in float vG;
+void main(){
+  vec3 n = normalize(vN); float k = uAlbedo;
+  if (dot(n, vP) > 0.0) { n = -n; k *= 0.72; }               // two-sided: inside faces are a little darker
+  float lum = k * (0.2 + 0.8 * max(0.0, dot(n, uLight)));
+  oShade = vec4(lum, uEdge, 0.0, 1.0); oGeom = vec4(n, -vP.z); oId = vec4(uId, vG, 0.0, 1.0);
+}`;
+export function partMaterial(p, shared) {
+  return new THREE.RawShaderMaterial({ ...V3, vertexShader: PART_VS, fragmentShader: PART_FS, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    uniforms: { uLight: shared.uLight, uAlbedo: { value: p.mat }, uId: { value: p.id }, uEdge: { value: p.edge } } });
+}
+export function depthOnlyMaterial() {
+  return new THREE.RawShaderMaterial({ ...V3, side: THREE.DoubleSide, colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    vertexShader: HEAD + 'in vec3 position; uniform mat4 modelViewMatrix, projectionMatrix; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: HEAD + 'out vec4 o; void main(){ o = vec4(0.0); }' });
+}
+
+/* ---------- overlay pass: R = lines (max), G = glass highlight, B = glass present, A = smoke (additive) ---------- */
+const maxBlend = { transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor };
+export function lineMaterial(shared) {
+  return new THREE.RawShaderMaterial({ ...V3, ...maxBlend, depthWrite: false, uniforms: { uFade: shared.uFade },
+    vertexShader: HEAD + `in vec3 position; in float lum; uniform mat4 modelViewMatrix, projectionMatrix; uniform vec2 uFade; out float vL;
+      void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); vL = lum * clamp(uFade.x + uFade.y * mv.z, 0.4, 1.0); gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: HEAD + 'in float vL; out vec4 o; void main(){ o = vec4(vL, 0.0, 0.0, 0.0); }' });
+}
+export function glassMaterial(shared) {
+  return new THREE.RawShaderMaterial({ ...V3, ...maxBlend, depthWrite: false, side: THREE.DoubleSide, uniforms: { uLight: shared.uLight },
+    vertexShader: HEAD + `in vec3 position; in vec3 normal; uniform mat4 modelViewMatrix, projectionMatrix; uniform mat3 normalMatrix; out vec3 vN;
+      void main(){ vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: HEAD + 'in vec3 vN; uniform vec3 uLight; out vec4 o; void main(){ o = vec4(0.0, 0.05 + 0.5 * pow(abs(dot(normalize(vN), uLight)), 7.0), 1.0, 0.0); }' });
+}
+export function puffMaterial() {
+  return new THREE.RawShaderMaterial({ ...V3, transparent: true, depthWrite: false, blending: THREE.CustomBlending,
+    blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor,
+    vertexShader: HEAD + `in vec3 position; in vec3 iCenter; in vec3 iParam; uniform mat4 viewMatrix, projectionMatrix; out vec2 vUv; out vec2 vI;
+      void main(){ vec4 mv = viewMatrix * vec4(iCenter, 1.0); mv.xy += position.xy * iParam.x; vUv = position.xy; vI = iParam.yz; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: HEAD + `in vec2 vUv; in vec2 vI; out vec4 o;
+      float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      void main(){ float d = 1.0 - dot(vUv, vUv); if (d <= 0.0) discard;
+        float n = 0.45 + 0.55 * h(floor(gl_FragCoord.xy * 0.5) + vI.y);    // grain, so smoke breaks into varied characters
+        o = vec4(0.0, 0.0, 0.0, vI.x * d * d * n); }` });
+}
+
+/* ---------- full-screen passes ---------- */
+const QUAD_VS = HEAD + 'in vec3 position; void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }';
+
+const COMPOSE_FS = HEAD + `
+uniform sampler2D tShade, tGeom, tId, tOver;
+uniform vec2 uSize, uFade; uniform float uFillK, uGain; uniform vec3 uFlash;   // flash: centre x, y (samples) and strength
+out vec4 o;
+float part(ivec2 q){ return texelFetch(tId, q, 0).r; }
+float depthAt(ivec2 q){ return part(q) < 0.5 ? 1.0e6 : texelFetch(tGeom, q, 0).a; }
+bool inside(ivec2 q){ return q.x >= 0 && q.y >= 0 && q.x < int(uSize.x) && q.y < int(uSize.y); }
+void main(){
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 sh = texelFetch(tShade, p, 0), ge = texelFetch(tGeom, p, 0), id = texelFetch(tId, p, 0), ov = texelFetch(tOver, p, 0);
+  float pid = id.r, dp = pid < 0.5 ? 1.0e6 : ge.a, edge = 0.0; bool halo = false;
+  const ivec2 D[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+  for (int i = 0; i < 4; i++) {
+    ivec2 q = p + D[i]; if (!inside(q)) continue;
+    vec4 qi = texelFetch(tId, q, 0); float dq = depthAt(q);
+    if (abs(qi.r - pid) > 0.5) {
+      if (dp < dq) edge = max(edge, sh.g);                    // silhouette: drawn on the nearer part
+      else halo = true;                                       // ...and the far side is blanked
+    } else if (pid > 0.5) {
+      bool crease = abs(qi.g - id.g) > 0.5 || dot(ge.xyz, texelFetch(tGeom, q, 0).xyz) < 0.35;   // face group or normal break
+      if (crease) { if (dp < dq || (dp == dq && i % 2 == 0)) edge = max(edge, 0.6 * sh.g); }
+      else if (dq - dp > 1.1) edge = max(edge, 0.85 * sh.g);  // depth step inside one part
+    }
+    // second sample of the halo: two away from a nearer part, with the far side in between
+    ivec2 q2 = p + 2 * D[i];
+    if (inside(q2)) { float p2 = part(q2), d2 = depthAt(q2); if (abs(p2 - pid) > 0.5 && d2 < dp && abs(qi.r - p2) > 0.5 && dq > d2) halo = true; }
+  }
+  float fade = pid > 0.5 ? clamp(uFade.x - uFade.y * dp, 0.4, 1.0) : 1.0;
+  float v = max(sh.r * uFillK, edge) * fade;
+  v = max(v, ov.r);
+  if (halo && !(edge > 0.99 && pid > 0.5)) v = 0.0;
+  v = v * (ov.b > 0.5 ? 0.8 : 1.0) + ov.g;                    // door glass
+  v += ov.a;                                                  // smoke and fire
+  if (uFlash.z > 0.0) { vec2 d = (vec2(p) - uFlash.xy) / (uSize.x * 0.75); float r2 = dot(d, d); if (r2 < 1.3) v += uFlash.z * 1.6 * (1.15 - sqrt(r2)); }
+  o = vec4(clamp(v * uGain, 0.0, 4.0), 0.0, 0.0, 1.0);
+}`;
+
+const CELL_FS = (ns, nr) => HEAD + `
+uniform sampler2D tPic;
+uniform vec3 uGA[${ns}], uGB[${ns}], uGC[${ns}];   // shape vectors of the structural glyphs: top, middle, bottom row
+uniform float uSI[${ns}], uRamp[${nr}];
+out vec4 o;
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy), b = c * ivec2(3, 6);
+  float v[9]; float mx = 0.0, mn = 9.0, sum = 0.0, pk = 0.0;
+  for (int r = 0; r < 3; r++) for (int x = 0; x < 3; x++) {
+    float a = texelFetch(tPic, b + ivec2(x, (2 - r) * 2 + 1), 0).r, d = texelFetch(tPic, b + ivec2(x, (2 - r) * 2), 0).r, m = 0.5 * (a + d);
+    v[r * 3 + x] = m; sum += m; mx = max(mx, m); mn = min(mn, m); pk = max(pk, max(a, d));
+  }
+  if (mx < 0.02) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  float g, grey;
+  if (mx - mn < 0.07 + 0.22 * mx) {                                     // flat: density ramp
+    g = uRamp[int(min(${nr - 1}.0, floor(min(1.0, sum / 9.0 * 1.3) * ${nr - 0.01})))];
+    grey = clamp(0.1 + pow(min(1.0, sum / 9.0), 0.75), 0.0, 1.0);
+  } else {                                                              // structured: nearest glyph shape
+    float sc = min(1.0, mx * 1.7) / mx, e[9];
+    for (int i = 0; i < 9; i++) { float n = v[i] / mx; e[i] = (min(7.0, floor(n * n * mx * sc * 8.0)) + 0.5) / 8.0; }
+    vec3 a = vec3(e[0], e[1], e[2]), m = vec3(e[3], e[4], e[5]), d = vec3(e[6], e[7], e[8]);
+    float best = 1.0e9; g = uSI[0];
+    for (int i = 0; i < ${ns}; i++) { vec3 x = uGA[i] - a, y = uGB[i] - m, z = uGC[i] - d; float dd = dot(x, x) + dot(y, y) + dot(z, z); if (dd < best) { best = dd; g = uSI[i]; } }
+    grey = clamp(0.2 + 0.85 * pow(min(1.0, pk), 0.8), 0.0, 1.0);
+  }
+  o = vec4(g / 255.0, grey, 0.0, 1.0);
+}`;
+
+const BLIT_FS = HEAD + `
+uniform sampler2D tCell, tAtlas; uniform ivec2 uCell;
+out vec4 o;
+void main(){
+  ivec2 px = ivec2(gl_FragCoord.xy), c = px / uCell; vec4 cd = texelFetch(tCell, c, 0);
+  int g = int(cd.r * 255.0 + 0.5); ivec2 q = px - c * uCell;
+  float a = texelFetch(tAtlas, ivec2(g * uCell.x + q.x, q.y), 0).r;
+  o = vec4(vec3(floor(a * cd.g * 255.0) / 255.0), 1.0);
+}`;
+
+const pass = (fragmentShader, uniforms) => new THREE.RawShaderMaterial({ ...V3, vertexShader: QUAD_VS, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+export const composeMaterial = (u) => pass(COMPOSE_FS, u);
+export const cellMaterial = (u, ns, nr) => pass(CELL_FS(ns, nr), u);
+export const blitMaterial = (u) => pass(BLIT_FS, u);
