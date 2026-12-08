@@ -10,6 +10,7 @@
 // same canvas pixel at every density.
 import * as THREE from 'three';
 import { composeMaterial, cellMaterial, blitMaterial, depthOnlyMaterial } from './AsciiShader.js';
+import { lightUniforms, applyLights } from './LightRig.js';
 
 export const LAYER = { MESH: 0, LINE: 1, GLASS: 2, PUFF: 3 };
 const NEAREST = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false };
@@ -21,18 +22,20 @@ export class AsciiRenderer {
     if (!r.capabilities.isWebGL2) throw new Error('WebGL 2 is required');
     if (!r.extensions.get('EXT_color_buffer_float') && !r.extensions.get('EXT_color_buffer_half_float')) throw new Error('float render targets are required (EXT_color_buffer_float)');
     r.setPixelRatio(1); r.setClearColor(0x000000, 0); r.autoClear = true;
-    this.shared = { uLight: { value: new THREE.Vector3(0, 0, 1) }, uFade: { value: new THREE.Vector2(1, 0) } };
+    this.shared = { ...lightUniforms(), uFade: { value: new THREE.Vector2(1, 0) } };
     this.depthOnly = depthOnlyMaterial();
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); this.quad.frustumCulled = false;
     this.quadScene = new THREE.Scene(); this.quadScene.add(this.quad); this.quadCam = new THREE.Camera();
     this.uCompose = { tShade: { value: null }, tGeom: { value: null }, tId: { value: null }, tOver: { value: null }, uSize: { value: new THREE.Vector2() },
-      uFade: this.shared.uFade, uFillK: { value: 0.62 }, uGain: { value: 1 }, uFlash: { value: new THREE.Vector3() } };
+      uFade: this.shared.uFade, uFillK: { value: 0.62 }, uGain: { value: 1 }, uFlash: { value: new THREE.Vector3() },
+      uCoreGlow: { value: new THREE.Vector4(0, 0, 1, 0) }, uTone: { value: new THREE.Vector3(1, 1, 0.35) } };
     this.uCell = { tPic: { value: null }, uGA: { value: [] }, uGB: { value: [] }, uGC: { value: [] }, uSI: { value: [] }, uRamp: { value: [] }, uEdgeGain: { value: 1 } };
     this.balance = 1;      // how fast an outline's share of a coarse cell falls with the density (see the cell pass)
     this.match = true;     // match each off-stock frame's brightness to the stock grid's (see render)
     this.matched = 1;      // the factor the last frame was scaled by
-    this.uBlit = { tCell: { value: null }, tAtlas: { value: null }, uCell: { value: new THREE.Vector2() }, uGrid: { value: new THREE.Vector2() }, uLattice: { value: new THREE.Vector4() }, uMatch: { value: 1 } };
-    this.mCompose = composeMaterial(this.uCompose); this.mBlit = blitMaterial(this.uBlit); this.mCell = null;
+    this.uBlit = { tCell: { value: null }, tAtlas: { value: null }, uCell: { value: new THREE.Vector2() }, uGrid: { value: new THREE.Vector2() }, uLattice: { value: new THREE.Vector4() }, uMatch: { value: 1 },
+      uFx: { value: new THREE.Vector4(0, 0, 0, 0) }, uTint: { value: new THREE.Vector3(1, 1, 1) } };
+    this.mCompose = composeMaterial(this.uCompose); this.mBlit = blitMaterial(this.uBlit); this.mBlitFx = blitMaterial(this.uBlit, true); this.mCell = null;
     this.targets = []; this.proj = new THREE.Matrix4(); this.widen = new THREE.Matrix4();
   }
 
@@ -68,7 +71,10 @@ export class AsciiRenderer {
 
   fullscreen(material, target) { this.quad.material = material; this.gl.setRenderTarget(target); this.gl.render(this.quadScene, this.quadCam); }
 
-  // frame: { fillK, gain, flash: [x, y, strength] in stock samples from the top-left, fadeA, fadeB, light: world-space unit vector }
+  // frame: { fillK, gain, flash: [x, y, strength] in stock samples from the top-left, fadeA, fadeB,
+  //          lights: a light rig state (LightRig.js; nothing = the stock single light), corePos: the core light's
+  //          place in the world, coreGlow: [x, y, radius, strength] in stock samples,
+  //          tone: [contrast, gamma, pivot], fx: { invert 0..1, tear 0..1, seed, tint: [r, g, b], tintAmount 0..1 } }
   render(scene, camera, frame) {
     const v = this.view, at = v.atlas; let match = 1;
     // Brightness is matched, not modelled. How much brighter or dimmer a coarse picture is than the fine one depends
@@ -84,7 +90,11 @@ export class AsciiRenderer {
     this.matched = match;
     const b = this.uBlit; b.tAtlas.value = at.texture; b.uCell.value.set(at.cwPx, at.chPx); b.uGrid.value.set(v.cols, v.rows); b.uMatch.value = match;
     b.uLattice.value.set((this.W - v.cols * v.cw) / 2, (this.H - v.rows * v.ch) / 2, v.stock ? 0 : v.cw, v.ch);
-    this.fullscreen(this.mBlit, null);
+    // post effects. A tear throws a row up to 7% of the picture's width sideways, whatever the density.
+    const fx = frame.fx, tint = fx && fx.tintAmount > 0 && fx.tint ? fx.tint : null;
+    b.uFx.value.set(fx ? Math.min(1, Math.max(0, fx.invert || 0)) : 0, fx && fx.tear > 0 ? Math.max(1, fx.tear * v.cols * 0.07) : 0, fx ? fx.seed || 0 : 0, tint ? Math.min(1, fx.tintAmount) : 0);
+    if (tint) b.uTint.value.set(tint[0], tint[1], tint[2]);
+    this.fullscreen(b.uFx.value.x > 0 || b.uFx.value.y > 0 || b.uFx.value.w > 0 ? this.mBlitFx : this.mBlit, null);
   }
 
   // the light a view's cells put on the canvas, as a share of full white: each cell's brightness times its glyph's ink
@@ -107,7 +117,7 @@ export class AsciiRenderer {
     // the same camera at every density: only the edges of the frustum move out to the edge of the last cells
     this.proj.copy(camera.projectionMatrix);
     if (!v.stock) { camera.projectionMatrix.premultiply(this.widen.makeScale(1 / v.sx, 1 / v.sy, 1)); camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert(); }
-    s.uLight.value.set(...frame.light).transformDirection(camera.matrixWorldInverse);
+    applyLights(s, camera, frame.lights, frame.corePos);
     s.uFade.value.set(frame.fadeA, frame.fadeB);
     // 1. scene: shading, normals + depth, ids
     camera.layers.set(LAYER.MESH); r.setRenderTarget(this.gRT); r.render(scene, camera);
@@ -120,6 +130,9 @@ export class AsciiRenderer {
     // 3. compose -> 4. cells
     const u = this.uCompose, k = this.atlas.cwPx / v.cw, g = this.grid; u.uSize.value.set(PW, PH); u.uFillK.value = frame.fillK; u.uGain.value = frame.gain;
     u.uFlash.value.set((frame.flash[0] - g.PW / 2) * k + PW / 2, PH / 2 - (frame.flash[1] - g.PH / 2) * k, frame.flash[2]);
+    const cg = frame.coreGlow, tone = frame.tone;
+    if (cg && cg[3] > 0) u.uCoreGlow.value.set((cg[0] - g.PW / 2) * k + PW / 2, PH / 2 - (cg[1] - g.PH / 2) * k, Math.max(1, cg[2] * k), cg[3]); else u.uCoreGlow.value.w = 0;
+    u.uTone.value.set(tone ? tone[0] : 1, tone ? tone[1] : 1, tone ? tone[2] ?? 0.35 : 0.35);
     this.fullscreen(this.mCompose, this.picRT);
     this.fullscreen(this.mCell, this.cellRT);
   }

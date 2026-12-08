@@ -3,6 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { DT, FPS } from '../core/timeline.js';
 import { clamp, lerp, sm, sh, TAU, mulberry32, quatFromRotVec, quatMul, quatRotate } from '../core/math.js';
 import { DIM } from '../parts/MeshFactory.js';
+import { resolveParts } from '../parts/Groups.js';
 import { Chassis } from './Chassis.js';
 import { Constraints, PANELS, AXLES } from './Constraints.js';
 import { BlastController } from './BlastController.js';
@@ -14,6 +15,11 @@ const groups = (member, filter) => ((member << 16) | filter) >>> 0;
 const ATTACHED = groups(G_PART, 0), LOOSE = groups(G_PART, G_FLOOR | G_HAND), HAND = groups(G_PART | G_HAND, G_FLOOR | G_PART | G_HAND), LIMP = groups(G_PART, G_FLOOR);
 const FREED = groups(G_FLOOR | G_HAND, G_PART);   // as a query filter: every part that is off its mount, and nothing else
 export const GRAVITY = -70;
+// How a jolt rings: [natural frequency rad/s, damping ratio, peak displacement per unit of starting speed x frequency]
+const RING = { jolt: [38, 0.5, 0.546], rattle: [70, 0.18, 0.775], twist: [34, 0.45, 0.58] };
+const FREE_KICK = 9;        // a freed part is kicked at this many units/s per unit of amount
+const CENTRE = [0, DIM.AX, 0];
+const unit = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 
 let ready = null;
 export const initPhysics = () => (ready ||= RAPIER.init().then(() => RAPIER));
@@ -46,6 +52,8 @@ export class PhysicsWorld {
     const world = this.world = new R.World({ x: 0, y: GRAVITY, z: 0 });
     world.timestep = DT; world.numSolverIterations = 8;
     this.rng = mulberry32(0x5eed);
+    this.rngFx = mulberry32(0xbea7);   // directions of rattles; its own stream, so choreography never shifts the machine's dice
+    this.jolts = new Map(); this.joltsLeft = false;
     this.chassis.reset();
     this.sockOut = false; this.frame = 0; this.hold = null; this.byCollider = new Map();
     this.lag = 0; this.tick = -1;   // how far the simulation clock is behind the song's, and the last rattle tick
@@ -87,7 +95,7 @@ export class PhysicsWorld {
     for (const p of this.bodies) if (p.screw) cons.attachScrew(p);
     cons.attachDoor(by.door);
     for (const n in AXLES) { const a = AXLES[n]; cons.attachAxle(by[n], a.to ? by[a.to] : null, a.ratio, a.gain, !!a.permanent); }
-    this.blast = new BlastController(R, this.bodies, freeBody);
+    this.blast = new BlastController(R, this.bodies, freeBody, (spec) => resolveParts(this.machine, spec));
   }
 
   // Put the machine back together in one step, mid-song: every part at home, all 39 joints and every screw
@@ -95,7 +103,7 @@ export class PhysicsWorld {
   // what belongs to the run rather than to the machine: the random stream, the clocks and the gravity setting.
   // Parts that are not home yet snap there, so a `reassemble` a few seconds earlier makes it seamless.
   rearm() {
-    const keep = { rng: this.rng, frame: this.frame, lag: this.lag, tick: this.tick };
+    const keep = { rng: this.rng, rngFx: this.rngFx, frame: this.frame, lag: this.lag, tick: this.tick };
     this.reset(); Object.assign(this, keep);
     return true;
   }
@@ -141,6 +149,69 @@ export class PhysicsWorld {
     if (this.chassis.active) { this.constraints.releaseAll(); this.chassis.active = false; }
     this.blast.reassemble();
     return true;
+  }
+
+  // --- choreography: a named group of parts answers a hit ---
+  // { group, kind, amount, dir, sign }
+  //   kind   'jolt'    a shove along `dir` that springs straight back        amount: how far, in inches
+  //          'rattle'  the same, under-damped and in a direction of its own   amount: how far
+  //          'twist'   a turn about `dir` and back                            amount: radians
+  //          'spin'    a burst of speed on whatever turns (drum, rollers, blower, rotor)   amount: rad/s at the drum
+  //   dir    'out' (away from the middle of the machine), 'up', 'random', or [x, y, z]
+  // A part still on the machine is moved through what holds it: a part carried by the frame is offset on the frame,
+  // a part on a joint has the joint's anchor moved, so it stays attached and the machine stays whole. A part that is
+  // loose (blown off, in the exploded view, on the floor) takes a real impulse. Returns how many parts answered.
+  groupImpulse({ group = 'all', kind = 'jolt', amount = 1, dir, sign = 1 } = {}) {
+    if (this.blast.mode === 'reassemble' || !(amount > 0 || amount < 0)) return 0;
+    let n = 0; const a = amount * sign, ring = RING[kind] || RING.jolt, r = this.rngFx;
+    for (const p of resolveParts(this.machine, group)) {
+      if (!p.body || p.hand) continue;
+      if (kind === 'spin') {
+        if (!p.spin && p.name !== 'rotor' && p.name !== 'motor') continue;
+        if (p.spin === 'drum' || p.spin === 'roller') this.chassis.boostDrum += a; else this.chassis.boostMotor += a * 4.5;
+        n++; continue;
+      }
+      const d = this.direction(p, dir ?? (kind === 'rattle' ? 'random' : kind === 'twist' ? 'up' : 'out'), r);
+      if (p.free) {
+        const b = p.body, m = b.mass();
+        if (kind === 'twist') { const k = a * m * Math.max(1, p.rad * p.rad * 0.2) * 3; b.applyTorqueImpulse({ x: d[0] * k, y: d[1] * k, z: d[2] * k }, true); }
+        else {
+          const k = a * m * FREE_KICK; b.applyImpulse({ x: d[0] * k, y: d[1] * k, z: d[2] * k }, true);
+          if (kind === 'rattle' && !p.spin && !p.axleTo) { const w = a * m * Math.max(1, p.rad * p.rad * 0.2) * 1.2; b.applyTorqueImpulse({ x: (r() * 2 - 1) * w, y: (r() * 2 - 1) * w, z: (r() * 2 - 1) * w }, true); }
+        }
+        n++; continue;
+      }
+      if (!this.chassis.active) continue;
+      let j = this.jolts.get(p); if (!j) this.jolts.set(p, (j = { x: [0, 0, 0], v: [0, 0, 0], r: [0, 0, 0], w: [0, 0, 0], wn: ring[0], zeta: ring[1] }));
+      j.wn = ring[0]; j.zeta = ring[1];
+      const k = (a * ring[0]) / ring[2], to = kind === 'twist' ? j.w : j.v;
+      for (let i = 0; i < 3; i++) to[i] += d[i] * k;
+      n++;
+    }
+    return n;
+  }
+  direction(p, dir, r) {
+    if (Array.isArray(dir)) return unit(dir);
+    if (dir === 'up') return [0, 1, 0];
+    if (dir === 'random') { const z = r() * 2 - 1, a = r() * TAU, s = Math.sqrt(1 - z * z); return [s * Math.cos(a), z, s * Math.sin(a)]; }
+    if (p.free) { const t = p.body.translation(); return unit([t.x - this.blast.centre[0], t.y - this.blast.centre[1], t.z - this.blast.centre[2]]); }
+    if (p.out) return unit(p.out);
+    const h = p.homePos || p.home, o = [h[0] + p.c[0] - CENTRE[0], h[1] + p.c[1] - CENTRE[1], h[2] + p.c[2] - CENTRE[2]];
+    return Math.hypot(o[0], o[1], o[2]) < 1 ? [0, 1, 0] : unit(o);
+  }
+  // each jolt is a damped spring back to nothing; one that has died away is forgotten
+  stepJolts(dt) {
+    const n = Math.max(1, Math.ceil(dt * 240 - 1e-9)), h = dt / n;
+    for (const [p, j] of this.jolts) {
+      if (p.free) { this.jolts.delete(p); this.joltsLeft = true; continue; }
+      const k = j.wn * j.wn, c = 2 * j.zeta * j.wn; let e = 0;
+      for (let s = 0; s < n; s++) for (let i = 0; i < 3; i++) {
+        j.v[i] += (-k * j.x[i] - c * j.v[i]) * h; j.x[i] += j.v[i] * h;
+        j.w[i] += (-k * j.r[i] - c * j.w[i]) * h; j.r[i] += j.w[i] * h;
+      }
+      for (let i = 0; i < 3; i++) e = Math.max(e, Math.abs(j.x[i]), Math.abs(j.r[i]), Math.abs(j.v[i]) / j.wn, Math.abs(j.w[i]) / j.wn);
+      if (e < 2e-4) { this.jolts.delete(p); this.joltsLeft = true; }
+    }
   }
 
   // --- hands on ---
@@ -247,6 +318,7 @@ export class PhysicsWorld {
     // where everything was before this step, so a frame drawn between two steps can show the pose in between
     for (const p of this.bodies) this.remember(p);
     c.update(bus, dt, this.rng, frame, t, rattle);
+    if (this.jolts.size) this.stepJolts(dt);
     if (c.active) {
       this.chassisBody.setNextKinematicTranslation({ x: c.pos[0], y: c.pos[1], z: c.pos[2] });
       this.chassisBody.setNextKinematicRotation({ x: c.quat[0], y: c.quat[1], z: c.quat[2], w: c.quat[3] });
@@ -255,13 +327,16 @@ export class PhysicsWorld {
         if (!p.kinematic) continue;
         let lp = p.home, lq = null;
         if (p.cloth !== undefined) { const cl = clothPose(p.cloth, c.drumAngle, on); lp = cl.pos; lq = quatFromRotVec(...cl.rot); }
+        const j = this.jolts.size ? this.jolts.get(p) : null;
+        if (j) { lp = [lp[0] + j.x[0], lp[1] + j.x[1], lp[2] + j.x[2]]; const jq = quatFromRotVec(j.r[0], j.r[1], j.r[2]); lq = lq ? quatMul(jq, lq) : jq; }
         const w = quatRotate(c.quat, lp), q = lq ? quatMul(c.quat, lq) : c.quat;
         p.body.setNextKinematicTranslation({ x: c.pos[0] + w[0], y: c.pos[1] + w[1], z: c.pos[2] + w[2] });
         p.body.setNextKinematicRotation({ x: q[0], y: q[1], z: q[2], w: q[3] });
       }
     }
     this.constraints.update(bus, c, this.rng, frame, rattle, dt / DT);
-    this.blast.update(dt, c);
+    if (c.active && (this.jolts.size || this.joltsLeft)) { this.constraints.applyJolts(this.jolts); this.joltsLeft = false; }
+    this.blast.update(dt, c, bus.fields);
     this.settle(); this.pull();
     this.world.timestep = dt; this.world.step();
   }

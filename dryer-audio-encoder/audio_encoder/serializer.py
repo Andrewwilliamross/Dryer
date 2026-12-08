@@ -17,7 +17,7 @@ from .dsp import EPS, follower, percentile_active
 
 DECIMALS = 3
 
-TOP_LEVEL_KEYS = ("meta", "phases", "grid", "sections", "novelty_events", "tag_curves", "curves", "suggested_3d_bindings")
+TOP_LEVEL_KEYS = ("meta", "phases", "grid", "sections", "novelty_events", "hit_chart", "tag_curves", "curves", "suggested_3d_bindings")
 META_KEYS = ("bpm", "duration", "fps", "num_frames", "sample_rate", "stem_model", "tags_backend", "pitch_backend")
 
 # Lifecycle markers in order, and whether each must be strictly after the one before it:
@@ -33,6 +33,8 @@ HZ_CURVES = ("f0_hz", "f0_hz_raw")          # in Hertz: finite and non-negative;
 SECTION_LABELS = ("intro", "verse", "build_up", "drop", "breakdown", "outro")
 BANDS = ("sub", "low_mid", "mid", "high", "air", "full")
 EVENT_KEYS = ("t", "intensity", "label", "confidence", "band")
+HIT_LANES = ("kick", "snare", "hihat", "bass_note", "vocal_chop", "perc_stab")
+HIT_KEYS = ("t", "vel", "dur")
 
 
 class PackageValidationError(ValueError):
@@ -337,6 +339,33 @@ def validate_package(package: Any) -> list[str]:
                 errors.append(f"novelty_events[{i}].band '{e['band']}' is not one of {', '.join(BANDS)}")
             last = e["t"]
 
+    # --- hit chart
+    chart = package["hit_chart"]
+    if not isinstance(chart, dict):
+        errors.append("hit_chart is not an object")
+    else:
+        for lane in HIT_LANES:
+            if lane not in chart:
+                errors.append(f"hit_chart is missing the lane '{lane}'")
+        for lane, hits in chart.items():
+            if not isinstance(hits, list):
+                errors.append(f"hit_chart.{lane} is not an array")
+                continue
+            last = -1.0
+            for i, h in enumerate(hits):
+                if not isinstance(h, dict) or any(k not in h or not _is_num(h[k]) for k in HIT_KEYS):
+                    errors.append(f"hit_chart.{lane}[{i}] must have numeric {', '.join(HIT_KEYS)}")
+                    break
+                if not 0 <= h["t"] <= duration + 1e-3:
+                    errors.append(f"hit_chart.{lane}[{i}].t = {h['t']} is outside the track")
+                if h["t"] < last:
+                    errors.append(f"hit_chart.{lane}[{i}] is out of time order")
+                if not 0 <= h["vel"] <= 1:
+                    errors.append(f"hit_chart.{lane}[{i}].vel is outside [0, 1]")
+                if h["dur"] < 0:
+                    errors.append(f"hit_chart.{lane}[{i}].dur is negative")
+                last = h["t"]
+
     # --- bindings
     bindings = package["suggested_3d_bindings"]
     if not isinstance(bindings, dict) or not bindings:
@@ -380,6 +409,10 @@ JSON_SCHEMA = {
             "t": {"type": "number", "minimum": 0}, "intensity": {"type": "number", "minimum": 0, "maximum": 1},
             "label": {"type": "string", "minLength": 1}, "confidence": {"type": "number", "minimum": 0, "maximum": 1},
             "band": {"enum": list(BANDS)}}}},
+        "hit_chart": {"type": "object", "required": list(HIT_LANES), "additionalProperties": {"type": "array", "items": {
+            "type": "object", "required": list(HIT_KEYS), "properties": {
+                "t": {"type": "number", "minimum": 0}, "vel": {"type": "number", "minimum": 0, "maximum": 1},
+                "dur": {"type": "number", "minimum": 0}}}}},
         "tag_curves": {"type": "object", "additionalProperties": _UNIT_ARRAY},
         "curves": {"type": "object", "required": list(CORE_CURVES),
                    "properties": {k: {"type": "array", "items": {"type": "number", "minimum": 0}} for k in HZ_CURVES},

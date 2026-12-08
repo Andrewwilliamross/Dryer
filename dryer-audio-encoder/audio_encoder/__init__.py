@@ -3,7 +3,7 @@
     from audio_encoder import encode, EncoderConfig
     package = encode("song.wav", EncoderConfig(fps=60, model="htdemucs"))
 """
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 SCHEMA_VERSION = 2
 
 __all__ = ["encode", "EncoderConfig", "__version__", "SCHEMA_VERSION"]

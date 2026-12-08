@@ -65,6 +65,9 @@ def report(package: dict) -> str:
         inten = np.array([e["intensity"] for e in ev])
         lines.append(f"  intensity {inten.min():.2f} .. {inten.max():.2f} (median {np.median(inten):.2f}), "
                      f"{len(set(round(float(x), 2) for x in inten))} distinct values")
+    chart = package["hit_chart"]
+    lines.append(f"hit_chart: {sum(len(v) for v in chart.values())} hits: " + ", ".join(f"{k} {len(v)}" for k, v in chart.items())
+                 + f"; beats_on_hits {m.get('beat_grid', {}).get('beats_on_hits', '?')}")
     b = package["suggested_3d_bindings"]
     lines.append("bindings: " + ", ".join(f"{k} {len(v)}" for k, v in b.items() if isinstance(v, (dict, list)) and k != "how_to_read"))
     return "\n".join(lines)

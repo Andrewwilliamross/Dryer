@@ -2,6 +2,11 @@
 // with shake and sway hooks driven from the signal bus. Also owns the framing maths (how far back the camera
 // must sit for the machine, and for the exploded layout, to fill a given character grid), and the free camera:
 // the same orbit parameters, moved by hand instead of by the keyframes.
+//
+// A choreographed pose may also carry a lens and a tilt: `fov` scales the field of view (1 is the stock lens, 1.5 a
+// wide angle half as long, 0.7 a long lens), `roll` turns the camera about its own line of sight (radians, a Dutch
+// angle), and `slab` brings the near plane up to that many inches in front of the target, which cuts away whatever
+// stands between the camera and a part deep inside the machine. The free camera has none of the three.
 import { TL } from '../core/timeline.js';
 import { clamp, lerp, sm, sh, xf, TAU, quatFromRotVec, quatRotate } from '../core/math.js';
 
@@ -32,6 +37,7 @@ export class CameraRig {
     this.free = null;    // what the operator has, when the camera is in their hands (same shape); null = choreographed
     this.goal = null;    // where the free camera is heading; it eases toward this
     this.fly = null;     // a timed move of the free camera, only ever started on request: { from, to(), t, dur, home }
+    this.locate = null;  // (part name) -> where that part is in the world right now, for poses that follow a part
   }
   reset() { this.blastT = -1e9; }
   onBlast(t) { this.blastT = t; }
@@ -92,9 +98,14 @@ export class CameraRig {
   // the nominal exploded-view pose, used to lay out the margin callouts
   explodedPose() { return this.make(this.tgX, this.dX, this.yawX, this.pitchX, 1, 0, 0); }
 
-  make(tg, D, yaw, pitch, k, shx, shy) {
+  make(tg, D, yaw, pitch, k, shx, shy, fov = 1, roll = 0, slab = 0) {
     const V = camBasis(yaw, pitch, D, tg), span = clamp(D * 0.45, 70, 170), z0 = D - span * 0.45, fadeB = 0.6 / span;
-    return { V, eye: V.eye, tg, D, cx: this.cx + shx + k * this.exoX, cy: this.cy + shy + k * this.exoY, F3: this.F * 3, fadeA: 1 + z0 * fadeB, fadeB };
+    if (roll) {                                               // turn the right and up rows about the line of sight
+      const c = cos(roll), s = sin(roll);
+      for (const i of [0, 1, 2, 9]) { const j = i === 9 ? 10 : i + 3, r = V[i], u = V[j]; V[i] = r * c + u * s; V[j] = u * c - r * s; }
+    }
+    return { V, eye: V.eye, tg, D, cx: this.cx + shx + k * this.exoX, cy: this.cy + shy + k * this.exoY, F3: (this.F * 3) / (fov > 0 ? fov : 1), fadeA: 1 + z0 * fadeB, fadeB,
+      fov: fov > 0 ? fov : 1, roll, near: slab > 0 ? max(4, D - slab) : 4 };
   }
 
   // the keyframed camera at time t, with its sway hooks: vocals swing the orbit, air adds a slow breathing drift
@@ -119,16 +130,17 @@ export class CameraRig {
     const post = t > this.blastT && this.blastT > 0 && t < TL.T_RE;
     const PH = this.grid.PH, sk = PH * (0.012 * v.kick + 0.004 * v.stress * v.stress * v.stress * (post ? 0 : 1) + (t >= this.blastT ? 0.05 * Math.exp(-(t - this.blastT) * 3.2) : 0) + extra);
     this.shake = sk;
-    this.pose = this.make(S.tg, S.D, S.yaw, S.pitch, S.k, sh(frame * 2.1) * sk, sh(frame * 2.1 + 9) * sk);
+    const lens = this.free ? null : S;                        // the lens and the tilt are the choreography's alone
+    this.pose = this.make(S.tg, S.D, S.yaw, S.pitch, S.k, sh(frame * 2.1) * sk, sh(frame * 2.1 + 9) * sk, lens ? lens.fov : 1, lens ? lens.roll : 0, lens ? lens.slab : 0);
     return this.pose;
   }
 
   // --- free camera ---
   // Angles in radians, picture distances in samples (3 per character across, 6 down), as project() returns them.
   // The free camera moves only when the operator moves it, or asks for a framing with frame().
-  params() { return copy(this.free || this.dir || this.stock('home')); }
+  params() { const s = this.free || this.dir || this.stock('home'), p = copy(s); if (!this.free && this.dir) { p.fov = s.fov ?? 1; p.roll = s.roll ?? 0; } return p; }
   heading() { return this.goal ? copy(this.goal) : null; }      // where the free camera is going, for keeping across reloads
-  takeOver() { if (!this.free) { this.free = this.params(); this.goal = copy(this.free); } }
+  takeOver() { if (!this.free) { this.free = copy(this.params()); this.goal = copy(this.free); } }
   touch() { this.takeOver(); this.fly = null; this.goal.k = 0; }
   orbit(dyaw, dpitch) { this.touch(); const g = this.goal; g.yaw += dyaw; g.pitch = clamp(g.pitch + dpitch, PITCH_MIN, PITCH_MAX); }
   pan(dx, dy) {
@@ -182,8 +194,10 @@ export class CameraRig {
   // push the pose into a THREE.PerspectiveCamera
   apply(camera, pose = this.pose) {
     const { PW, PH } = this.grid;
-    camera.fov = (2 * Math.atan(PH / 2 / pose.F3) * 180) / Math.PI; camera.aspect = PW / PH; camera.near = 4; camera.far = 4000;
-    camera.position.set(...pose.eye); camera.up.set(0, 1, 0); camera.lookAt(pose.tg[0], pose.tg[1], pose.tg[2]);
+    camera.fov = (2 * Math.atan(PH / 2 / pose.F3) * 180) / Math.PI; camera.aspect = PW / PH; camera.near = pose.near || 4; camera.far = 4000;
+    camera.position.set(...pose.eye);
+    if (pose.roll) camera.up.set(pose.V[3], pose.V[4], pose.V[5]); else camera.up.set(0, 1, 0);   // a rolled camera's up is the pose's own
+    camera.lookAt(pose.tg[0], pose.tg[1], pose.tg[2]);
     camera.setViewOffset(PW, PH, PW / 2 - pose.cx, PH / 2 - pose.cy, PW, PH);
     camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
   }

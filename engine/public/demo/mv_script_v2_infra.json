@@ -1,0 +1,219 @@
+{
+  "version": 2,
+  "title": "VOGUE / dryer, v2 infrastructure stress test",
+  "notes": "Not a cut: fifteen seconds (0:15 to 0:30) that play every instrument the v2 engine added, against the hit chart of Dryer_Vogue-audiosample (129 BPM, one bar = 1.86 s, the drop on bar 9). One bar of the machine whole, dancing part by part; the blast; six bars of the exploded view under force fields, with macro cuts on the eighth notes. Needs an audio_data.json with a hit_chart (dryer-audio-encoder 2.1).",
+
+  "phases": { "T_RUN": 3.0 },
+
+  "markers": {
+    "pre":    "bar:8",
+    "drop":   "bar:9",
+    "settle": "bar:10",
+    "pulse":  "bar:10.5",
+    "macro":  "bar:12",
+    "wave":   "bar:14",
+    "out":    "bar:16"
+  },
+
+  "events": [
+    { "at": "drop",   "type": "blast" },
+    { "at": "bar:18", "type": "reassemble" }
+  ],
+
+  "camera": [
+    { "start": "start", "end": "bar:7", "from": { "preset": "closeup_drum", "zoom": 0.8 }, "to": "hero", "ease": "inout" },
+    { "start": "bar:7", "end": "drop - 0.08", "from": { "preset": "hero", "zoom": 1.1, "yaw": -0.75 }, "to": { "preset": "hero", "zoom": 1.3, "yaw": -0.3 }, "ease": "inout" },
+    { "start": "drop", "end": "pulse", "from": "debris", "to": { "preset": "debris", "yaw": "+1.5", "pitch": 0.42 }, "ease": "out" },
+    { "start": "pulse", "end": "bar:11.5", "to": "exp", "ease": "inout" },
+    { "start": "macro", "to": { "preset": "exp", "zoom": 1.1 }, "orbitSpeed": 0.08 },
+    { "start": "wave", "end": "out", "from": { "preset": "exp", "yaw": "+0.5", "pitch": "+0.08", "zoom": 0.95 }, "to": { "preset": "exp", "yaw": "-0.3", "zoom": 1.1 }, "ease": "inout" },
+    { "start": "out", "to": "exp" }
+  ],
+
+  "tracks": {
+    "timeScale": {
+      "keys": [
+        { "t": "drop - 0.05", "v": 1 },
+        { "t": "drop + 0.25", "v": 0.22, "ease": "out" },
+        { "t": "drop + 1.1",  "v": 0.22 },
+        { "t": "settle",      "v": 1.6, "ease": "in" },
+        { "t": "pulse",       "v": 1.6 },
+        { "t": "pulse + 0.5", "v": 1 }
+      ]
+    },
+    "asciiDensity": {
+      "keys": [
+        { "t": "pre",          "v": 1.2 },
+        { "t": "drop - 0.02",  "v": 1.1 },
+        { "t": "drop + 0.1",   "v": 0.32, "ease": "out" },
+        { "t": "settle",       "v": 0.75 },
+        { "t": "pulse",        "v": 1.05 },
+        { "t": "macro",        "v": 1.25 },
+        { "t": "wave",         "v": 1.05 }
+      ]
+    },
+    "fov": {
+      "dolly": 1,
+      "keys": [
+        { "t": "pre",          "v": 1 },
+        { "t": "drop - 0.06",  "v": 1.55, "ease": "in" },
+        { "t": "drop",         "v": 1, "ease": "step" }
+      ]
+    },
+    "contrast": {
+      "keys": [
+        { "t": "pre",          "v": 1 },
+        { "t": "drop - 0.06",  "v": 1.35, "ease": "in" },
+        { "t": "drop + 0.1",   "v": 1.9 },
+        { "t": "settle",       "v": 1.25 },
+        { "t": "macro",        "v": 1.4 },
+        { "t": "wave",         "v": 1.15 }
+      ]
+    },
+    "gamma": {
+      "keys": [
+        { "t": "pre",   "v": 1 },
+        { "t": "drop",  "v": 1.15 },
+        { "t": "macro", "v": 0.9 },
+        { "t": "wave",  "v": 1 }
+      ]
+    },
+    "tintAmount": {
+      "keys": [
+        { "t": "pre",          "v": 0 },
+        { "t": "drop - 0.06",  "v": 0.55, "ease": "in" },
+        { "t": "drop + 0.6",   "v": 0.8 },
+        { "t": "pulse",        "v": 0 },
+        { "t": "macro",        "v": 0.35 },
+        { "t": "wave",         "v": 0.35 },
+        { "t": "out",          "v": 0 }
+      ]
+    }
+  },
+
+  "tint": {
+    "keys": [
+      { "t": "pre",          "color": "amber" },
+      { "t": "drop + 0.6",   "color": "red" },
+      { "t": "pulse",        "color": "red" },
+      { "t": "pulse + 0.1",  "color": "cyan" }
+    ]
+  },
+
+  "lights": {
+    "key": {
+      "orbit": [
+        { "range": ["bar:7", "drop"],  "speed": 2.6 },
+        { "range": ["pulse", "out"],   "speed": 0.9 }
+      ],
+      "elevation": { "keys": [ { "t": "bar:7", "v": 0.77 }, { "t": "drop", "v": 0.45 }, { "t": "pulse", "v": 0.77 } ] },
+      "intensity": { "keys": [ { "t": "bar:7", "v": 1 }, { "t": "pre", "v": 1.25 }, { "t": "macro", "v": 1.1 } ] }
+    },
+    "rim": {
+      "intensity": { "keys": [ { "t": "bar:7", "v": 0 }, { "t": "pre", "v": 1.1 }, { "t": "drop", "v": 0.6 }, { "t": "macro", "v": 1.4 }, { "t": "wave", "v": 0.8 } ] }
+    },
+    "core": { "at": "drum", "radius": 20, "bass": 0.55, "vocals": 0.3, "blast": 2.2, "glow": 0.6 },
+    "strobe": { "ambient": 0.4 }
+  },
+
+  "fields": {
+    "radial_pulse":  { "reach": 13, "gain": 1000 },
+    "orbital_swirl": { "group": "fasteners", "speed": 0.8,
+                       "strength": { "keys": [ { "t": "bar:11.5", "v": 0 }, { "t": "macro", "v": 1 }, { "t": "wave", "v": 1 }, { "t": "wave + 2b", "v": 0 } ] } },
+    "vertical_wave": { "amp": 5.5, "wavelength": 64, "speed": 6.75,
+                       "strength": { "keys": [ { "t": "wave - 2b", "v": 0 }, { "t": "wave", "v": 1 }, { "t": "out - 1b", "v": 1 }, { "t": "out", "v": 0 } ] } }
+  },
+
+  "rules": [
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.hihat", "min_vel": 0.25, "cooldown": 0.05 },
+      "action": { "type": "group_impulse", "group": "fasteners", "kind": "rattle", "amount": 0.45 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.hihat", "min_vel": 0.25, "cooldown": 0.05 },
+      "action": { "type": "highlight_group", "group": "fasteners", "chase": 5, "width": 5, "decay": 0.3 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.kick", "min_vel": 0.3, "cooldown": 0.05 },
+      "action": { "type": "group_impulse", "group": ["sideL", "sideR", "back", "cover"], "kind": "jolt", "amount": 0.7 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.kick", "min_vel": 0.3, "cooldown": 0.05 },
+      "action": { "type": "light_pulse", "light": "core", "amount": 1.2, "decay": 0.2 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.snare", "min_vel": 0.5, "cooldown": 0.1 },
+      "action": { "type": "group_impulse", "group": ["top", "panel"], "kind": "jolt", "dir": "up", "amount": 1.6 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.snare", "min_vel": 0.5, "cooldown": 0.1 },
+      "action": { "type": "camera_roll_kick", "angle": 0.07, "decay": 0.3 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.snare", "min_vel": 0.5, "cooldown": 0.1 },
+      "action": { "type": "highlight_group", "group": ["top", "panel"], "amount": 0.8, "decay": 0.18 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.vocal_chop", "min_vel": 0.4, "cooldown": 0.1 },
+      "action": { "type": "highlight_group", "group": ["harness", "door"], "amount": 0.9, "decay": 0.28 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.vocal_chop", "min_vel": 0.4, "cooldown": 0.1 },
+      "action": { "type": "group_impulse", "group": "door", "kind": "jolt", "amount": 0.6 } },
+    { "range": ["bar:7", "drop - 0.05"],
+      "trigger": { "source": "hit_chart.perc_stab", "min_vel": 0.6, "cooldown": 0.1 },
+      "action": { "type": "glitch_pulse", "amount": 0.45 } },
+
+    { "range": ["drop - 0.02", "drop + 0.02"],
+      "trigger": { "source": "grid.downbeats" },
+      "action": { "type": "invert_flash", "frames": 3 } },
+    { "range": ["drop - 0.02", "drop + 0.02"],
+      "trigger": { "source": "grid.downbeats" },
+      "action": { "type": "fov_kick", "amount": 1.5, "attack": 0, "decay": 0.9 } },
+    { "range": ["drop - 0.02", "drop + 0.02"],
+      "trigger": { "source": "grid.downbeats" },
+      "action": { "type": "glitch_pulse", "amount": 1, "hold": 0.1, "decay": 0.3 } },
+
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.kick", "min_vel": 0.3, "cooldown": 0.05 },
+      "action": { "type": "force_field_pulse", "field": "radial_pulse", "amount": 1 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.kick", "min_vel": 0.3, "cooldown": 0.05 },
+      "action": { "type": "light_pulse", "light": "core", "amount": 1.4, "decay": 0.2 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.snare", "min_vel": 0.5, "cooldown": 0.1 },
+      "action": { "type": "light_pulse", "light": "strobe", "amount": 1.1, "decay": 0.1 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.snare", "min_vel": 0.5, "cooldown": 0.1 },
+      "action": { "type": "camera_roll_kick", "angle": 0.085, "decay": 0.32 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.hihat", "min_vel": 0.25, "cooldown": 0.05 },
+      "action": { "type": "highlight_group", "group": "fasteners", "chase": 4, "width": 6, "decay": 0.3 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.bass_note", "min_vel": 0.35, "cooldown": 0.08 },
+      "action": { "type": "group_impulse", "group": ["drum", "motor", "blower"], "kind": "spin", "amount": 5 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.vocal_chop", "min_vel": 0.4, "cooldown": 0.1 },
+      "action": { "type": "highlight_group", "group": ["harness", "laundry"], "amount": 0.9, "decay": 0.25 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.perc_stab", "min_vel": 0.6, "cooldown": 0.1 },
+      "action": { "type": "highlight_group", "group": "burner", "amount": 1, "decay": 0.2 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.perc_stab", "min_vel": 0.75, "cooldown": 0.2 },
+      "action": { "type": "glitch_pulse", "amount": 0.5 } },
+    { "range": ["settle", "out"],
+      "trigger": { "source": "hit_chart.perc_stab", "min_vel": 0.6, "cooldown": 0.1 },
+      "action": { "type": "group_impulse", "group": ["burner", "motor", "blower"], "kind": "rattle", "amount": 0.5 } },
+
+    { "range": ["macro", "wave - 0.05"],
+      "trigger": { "source": "hit_chart.kick", "min_vel": 0.3, "cooldown": 0.05 },
+      "action": { "type": "camera_cut", "pool": "macro", "step": 2, "offset": 0, "orbitSpeed": 0.5 } },
+    { "range": ["macro", "wave - 0.05"],
+      "trigger": { "source": "hit_chart.hihat", "min_vel": 0.5, "cooldown": 0.2 },
+      "action": { "type": "camera_cut", "pool": "macro", "step": 2, "offset": 1, "orbitSpeed": -0.5 } },
+    { "range": ["macro", "wave - 0.05"],
+      "trigger": { "source": "hit_chart.kick", "min_vel": 0.3, "cooldown": 0.05 },
+      "action": { "type": "highlight_group", "group": ["motor", "blower", "burner", "cloth0"], "amount": 0.7, "decay": 0.22 } },
+
+    { "range": ["wave - 0.02", "out + 0.02"],
+      "trigger": { "source": "grid.downbeats" },
+      "action": { "type": "invert_flash", "frames": 2 } },
+    { "range": ["wave - 0.02", "out + 0.02"],
+      "trigger": { "source": "grid.downbeats" },
+      "action": { "type": "fov_kick", "amount": 1.3, "decay": 0.5 } }
+  ],
+
+  "mods": { "sway": { "amount": 0.04 }, "shimmer": false }
+}

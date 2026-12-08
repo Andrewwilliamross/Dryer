@@ -834,6 +834,11 @@ MUTATIONS = {
     "binding to a missing curve": lambda p: p["suggested_3d_bindings"]["physics"]["vertical_impulse"].__setitem__("source", "curves.cowbell"),
     "binding to a missing tag": lambda p: p["suggested_3d_bindings"]["shader"]["gain"].__setitem__("gate", "tag_curves.theremin"),
     "empty bindings": lambda p: p.__setitem__("suggested_3d_bindings", {}),
+    "hit chart without a lane": lambda p: p["hit_chart"].pop("hihat"),
+    "hit missing its velocity": lambda p: p["hit_chart"]["kick"][0].pop("vel"),
+    "hits out of order": lambda p: p["hit_chart"]["kick"].reverse(),
+    "hit velocity out of range": lambda p: p["hit_chart"]["kick"][0].__setitem__("vel", 1.2),
+    "hit outside the track": lambda p: p["hit_chart"]["kick"][-1].__setitem__("t", 1e6),
 }
 
 
@@ -884,6 +889,66 @@ class TestSchema:
         assert schema["required"] == list(serializer.TOP_LEVEL_KEYS)
         assert schema["properties"]["curves"]["required"] == list(serializer.CORE_CURVES)
         assert set(schema["properties"]["phases"]["required"]) == set(package["phases"])
+
+
+class TestHitChart:
+    """The note chart: every hit, lane by lane, at the detector's resolution rather than the frame rate's."""
+
+    def test_six_lanes_of_timed_hits(self, package):
+        chart, info = package["hit_chart"], package["meta"]["hit_chart"]
+        assert list(chart) == list(serializer.HIT_LANES)
+        assert info["lanes"] == {k: len(v) for k, v in chart.items()} and info["total"] == sum(len(v) for v in chart.values())
+        for lane, hits in chart.items():
+            assert [h["t"] for h in hits] == sorted(h["t"] for h in hits), lane
+            assert all(set(h) == set(serializer.HIT_KEYS) and 0 < h["vel"] <= 1 and 0 < h["dur"] <= 2 for h in hits), lane
+        assert len(chart["kick"]) >= 20 and len(chart["hihat"]) >= 20
+
+    def test_repeated_kicks_are_all_there(self, package):
+        """novelty_events is capped at 40 a minute; the chart is not, and holds a kick for every beat of the drop."""
+        kicks = np.array([h["t"] for h in package["hit_chart"]["kick"]])
+        beats = np.array([b for b in package["grid"]["beats"] if 20.0 <= b < 28.0])
+        near = np.array([np.min(np.abs(kicks - b)) for b in beats])
+        assert np.mean(near < 0.03) >= 0.9
+        assert package["meta"]["hit_chart"]["total"] > len(package["novelty_events"])
+        assert package["meta"]["hit_chart"]["beats_on_chart"] > 0.5
+
+    def test_times_are_finer_than_a_frame(self, package):
+        """Hits are timed from the 2.5 ms envelope, not snapped to the 60 fps grid of the curves."""
+        t = np.array([h["t"] for lane in package["hit_chart"].values() for h in lane])
+        on_grid = np.abs(t * 60 - np.round(t * 60)) < 0.03
+        assert on_grid.mean() < 0.5
+
+    def test_a_ceiling_drops_the_weakest(self, wav_path, cache_dir, package):
+        from audio_encoder.pipeline import EncoderConfig, encode
+        capped = encode(wav_path, EncoderConfig(fps=60.0, model="dsp", tagger="spectral", cache_dir=cache_dir, max_hits_per_minute=60))
+        info = capped["meta"]["hit_chart"]
+        assert info["total"] <= 60 * 32 / 60 + 6 and info["total"] < package["meta"]["hit_chart"]["total"]
+        kept = min(h["vel"] for lane in capped["hit_chart"].values() for h in lane)
+        assert kept >= np.median([h["vel"] for lane in package["hit_chart"].values() for h in lane]) - 1e-9
+
+    def test_stroke_attribution_separates_click_sizzle_and_body(self):
+        """A kick with a short click, a clap ringing on beats 2 and 4, an open hat with a body in the snare band."""
+        from audio_encoder import hitchart
+        beat = 0.5
+        kick_t = np.arange(32) * beat + 0.03                       # the low band's attack lags the stroke
+        hat_t = np.arange(32) * beat + beat / 2
+        found = {
+            "kick": {"times": kick_t.copy(), "jumps": np.full(32, 1.0), "strengths": np.zeros(32), "durs": np.full(32, 0.09)},
+            # on every kick: its click (20 ms) or, on beats 2 and 4, a clap (55 ms); on every off-beat: the hat's body
+            "snare": {"times": np.sort(np.concatenate([np.arange(32) * beat, hat_t])), "jumps": None, "strengths": np.zeros(64), "durs": None},
+            # on every kick: click or sizzle, weak; on every off-beat: the hat itself
+            "hihat": {"times": np.sort(np.concatenate([np.arange(32) * beat, hat_t])), "jumps": None, "strengths": np.zeros(64), "durs": np.full(64, 0.07)},
+        }
+        on_beat = np.arange(64) % 2 == 0
+        clap = on_beat & ((np.arange(64) // 2) % 2 == 1)
+        found["snare"]["jumps"] = np.where(on_beat, np.where(clap, 0.5, 0.4), 0.1)
+        found["snare"]["durs"] = np.where(on_beat, np.where(clap, 0.055, 0.02), 0.08)
+        found["hihat"]["jumps"] = np.where(on_beat, np.where(clap, 0.05, 0.01), 0.2)
+        report = hitchart.attribute_strokes(found)
+        assert np.allclose(found["snare"]["times"], np.arange(1, 32, 2) * beat)       # the claps, and nothing else
+        assert np.allclose(found["hihat"]["times"], hat_t)                            # the hats, and nothing else
+        assert np.allclose(found["kick"]["times"], np.arange(32) * beat)              # each kick moved onto its click
+        assert report["snare_was_hat_body"] == 32 and report["snare_was_kick_click"] == 16 and report["hihat_was_sizzle_or_click"] == 32
 
 
 class TestBindings:

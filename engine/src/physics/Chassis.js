@@ -14,6 +14,7 @@ export class Chassis {
     this.pos = [0, 0, 0]; this.quat = [0, 0, 0, 1]; this.vel = [0, 0, 0];
     this.accel = 0;                   // vertical acceleration in g-ish units, for the HUD
     this.active = true;               // false once the blast has released everything
+    this.boostDrum = 0; this.boostMotor = 0;   // spin bursts (rad/s) on top of the driven speeds; they die away by themselves
   }
 
   // bass sets drum and motor speed even after the blast, so the freed parts keep turning in the exploded view
@@ -21,6 +22,11 @@ export class Chassis {
     const v = bus.values;
     this.drumW = 10.8 * v.bass * (1 + 0.3 * v.stress * v.stress * Math.sin(t * 23) * (this.active ? 1 : 0));
     this.motorW = this.drumW * 4.5;
+    if (this.boostDrum || this.boostMotor) {
+      this.drumW += this.boostDrum; this.motorW += this.boostMotor;
+      const d = Math.exp(-dt / 0.16); this.boostDrum *= d; this.boostMotor *= d;
+      if (Math.abs(this.boostDrum) < 1e-3) this.boostDrum = 0; if (Math.abs(this.boostMotor) < 1e-3) this.boostMotor = 0;
+    }
     this.drumAngle += this.drumW * dt;
     this.phase += this.drumW * 3 * dt;
   }

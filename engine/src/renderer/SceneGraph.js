@@ -11,6 +11,7 @@ export function buildScene(machine, shared) {
     if (p.geo.mesh) {
       const m = p.mesh = new THREE.Mesh(p.geo.mesh, p.glass ? glass : partMaterial(p, shared)); m.layers.set(p.glass ? LAYER.GLASS : LAYER.MESH); m.frustumCulled = false; g.add(m);
       m.userData.part = p; p.boost = p.glass ? null : m.material.uniforms.uBoost;   // for picking, and for lighting the part up
+      p.glow = p.glass ? null : m.material.uniforms.uGlow;                         // the emissive override, 0..1
     }
     if (p.geo.lines) { const l = new THREE.LineSegments(p.geo.lines, lines); l.layers.set(LAYER.LINE); l.frustumCulled = false; g.add(l); }
     if (p.follow) p.follow.group.add(g); else scene.add(g);
@@ -36,4 +37,16 @@ export function syncScene(machine, alpha = 1) {
 const same = (p, q) => !!q && (p === q || p.axleTo === q.name);
 export function highlight(machine, hover, held) {
   for (const p of machine.parts) if (p.boost) p.boost.value = same(p, held) ? 1 : same(p, hover) ? 0.55 : 0;
+}
+
+// Per-part emissive: glowOf(name) gives 0..1 for a part (the director's highlight envelopes), or pass nothing to
+// put every part out. Returns the names of the parts that are lit, brightest first.
+export function setEmissive(machine, glowOf) {
+  const lit = [];
+  for (const p of machine.parts) {
+    if (!p.glow) continue;
+    const g = glowOf ? glowOf(p.name) : 0; p.glow.value = g > 0.002 ? Math.min(1, g) : 0;
+    if (p.glow.value > 0) lit.push([p.name, p.glow.value]);
+  }
+  return lit.sort((a, b) => b[1] - a[1]);
 }

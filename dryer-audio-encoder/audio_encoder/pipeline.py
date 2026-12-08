@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from . import SCHEMA_VERSION, __version__
-from . import dsp, features, mapping, serializer, stems, structure, tagger
+from . import dsp, features, hitchart, mapping, serializer, stems, structure, tagger
 from .audio_io import Audio, load_audio
 from .tagger import TOP_CATEGORIES
 
@@ -34,6 +34,7 @@ class EncoderConfig:
     device: str = "auto"                        # auto | cpu | mps | cuda
     use_cache: bool = True
     max_events: int | None = None               # ceiling on novelty_events (default: 40 per minute)
+    max_hits_per_minute: float | None = None    # ceiling on hit_chart, all lanes together (default: none)
     top_tags: int = TOP_CATEGORIES              # ceiling on tag_curves
     allow_download: bool = True                 # may model weights be fetched (False: only what is already here)
     progress: bool = False                      # show Demucs' progress bar
@@ -122,6 +123,11 @@ def encode_detailed(audio_path: str | Path | Audio, config: EncoderConfig | None
                       allow_download=cfg.allow_download)
     lap("tags")
 
+    mix_level = dsp.percentile_active(dsp.framewise_rms(audio.mono, audio.sr, fps, num_frames), features.PERCENTILE)
+    chart, chart_info = hitchart.build_hit_chart(layers, stemset.stems, audio.sr, duration, mix_level, cfg.max_hits_per_minute)
+    chart_info["beats_on_chart"] = round(hitchart.beats_on_chart(chart, st.grid.beats), 3)
+    lap("hit chart")
+
     beats = np.round(st.grid.beats, 3)
     keep = np.concatenate([[True], np.diff(beats) > 0]) if len(beats) else np.zeros(0, dtype=bool)
     beats = beats[keep]
@@ -161,8 +167,9 @@ def encode_detailed(audio_path: str | Path | Audio, config: EncoderConfig | None
         "overrides": {"phases": sorted(overrides.phases), "boom_time": cfg.boom_time, "events": len(injected)},
         "levels_db": fs.levels_db,
         "ranges_hz": {k.replace("_hz", ""): v for k, v in fs.ranges.items()},
+        "hit_chart": chart_info,
         "event_labels": dict(sorted(labels.items(), key=lambda kv: (-kv[1], kv[0]))),
-        "units": {"curves": "0..1 per frame", "f0_hz": "Hz, 0 = unvoiced", "f0_hz_raw": "Hz, 0 = unvoiced", "times": "seconds"},
+        "units": {"curves": "0..1 per frame", "hit_chart": "t and dur in seconds, vel 0..1", "f0_hz": "Hz, 0 = unvoiced", "f0_hz_raw": "Hz, 0 = unvoiced", "times": "seconds"},
     }
     package = serializer.to_jsonable({
         "meta": meta,
@@ -170,6 +177,7 @@ def encode_detailed(audio_path: str | Path | Audio, config: EncoderConfig | None
         "grid": {"bpm": st.grid.bpm, "beats": beats, "downbeats": downbeats},
         "sections": [{"start": s.start, "end": s.end, "label": s.label, "energy": s.energy} for s in st.sections],
         "novelty_events": events,
+        "hit_chart": chart,
         "tag_curves": tags.curves,
         "curves": {k: curves[k] for k in ordered},
         "suggested_3d_bindings": mapping.build_bindings(ordered, tags.curves),

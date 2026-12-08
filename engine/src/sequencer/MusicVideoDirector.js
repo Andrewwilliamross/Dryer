@@ -10,6 +10,15 @@
 //   asciiDensity                     how fine the character grid is, relative to the page's stock grid
 //   the camera                       cuts, interpolated and orbiting moves, and what the rules add to them
 //   small modulations                picture gain, fill, HUD glitch, camera sway and shake from the extended curves
+//   the light rig                    key, rim, core and strobe lights, each a value per frame (see renderer/LightRig.js)
+//   the look                         contrast, gamma, invert, tear and tint for the shaders; lens and roll for the camera
+//   emissive parts                   a glow per part per frame, for highlights and chases
+//   force fields                     what plays on the exploded view: radial pulse, orbital swirl, vertical wave
+//   group impulses                   jolts, rattles, twists and spin bursts on named groups of parts
+//
+// The last five are the "instruments" the hit chart is played on. The analysis's hit_chart holds every kick, snare,
+// hi-hat, bass note, vocal chop and stab of the song to the millisecond; a rule whose trigger is "hit_chart.<lane>"
+// fires on each of them, and its action lands on the frame the hit falls in.
 //
 // It is a SignalBus driver ({ reset, sample, timeScale }), so stepFrame(i) and seek(t) replay it like any other,
 // and it keeps no state between frames: the camera, the density and the rest are looked up from the time alone.
@@ -18,12 +27,25 @@
 //
 // The schema is described in engine/README.md, and engine/public/demo/mv_script.json is a worked example.
 import { TL, FPS } from '../core/timeline.js';
-import { clamp, lerp, sm, TAU } from '../core/math.js';
+import { clamp, lerp, sm, hash, TAU } from '../core/math.js';
 import { CHANNELS } from './SignalBus.js';
+import { groupParts, GROUP_NAMES } from '../parts/Groups.js';
+import { STOCK as RIG, KEY_DIR } from '../renderer/LightRig.js';
 
 const FAR = 1e6, LAB = 5.4, IDLE_BASS = 0.08;
-const BUS_ACTIONS = ['blast', 'form', 'drop', 'reassemble', 'rearm', 'spark', 'screw', 'latch', 'sock', 'fault'];
-const ACTIONS = [...BUS_ACTIONS, 'camera_cut', 'camera_orbit_kick', 'time_scale_dip', 'density_pulse'];
+const BUS_ACTIONS = ['blast', 'form', 'drop', 'reassemble', 'rearm', 'spark', 'screw', 'latch', 'sock', 'fault', 'group_impulse'];
+// compiled into per-frame envelopes rather than fired: what they do is a function of the frame number alone
+const FX_ACTIONS = ['light_pulse', 'highlight_group', 'highlight_part', 'force_field_pulse', 'camera_roll_kick', 'invert_flash', 'glitch_pulse', 'fov_kick'];
+const ACTIONS = [...BUS_ACTIONS, 'camera_cut', 'camera_orbit_kick', 'time_scale_dip', 'density_pulse', ...FX_ACTIONS];
+const LANES = ['kick', 'snare', 'hihat', 'bass_note', 'vocal_chop', 'perc_stab'];
+const FIELDS = ['radial_pulse', 'orbital_swirl', 'vertical_wave'];
+const LIGHTS = ['strobe', 'key', 'rim', 'core', 'ambient'];
+// the keyframed looks: name -> [neutral, least, most]
+const LOOKS = { contrast: [1, 0.2, 4], gamma: [1, 0.3, 3], fov: [1, 0.3, 3], roll: [0, -6.3, 6.3], tintAmount: [0, 0, 1], invert: [0, 0, 1], glitch: [0, 0, 1] };
+const TINTS = { amber: [1, 0.72, 0.22], red: [1, 0.3, 0.2], cyan: [0.55, 0.95, 1], blue: [0.5, 0.7, 1], green: [0.55, 1, 0.6], white: [1, 1, 1] };
+// pools of shots for camera_cut: { "pool": "macro" } takes them in turn, one per firing
+const POOLS = { macro: ['macro_motor', 'macro_blower', 'macro_burner', 'macro_sock', 'macro_screws'], closeups: ['closeup_drum', 'closeup_door', 'closeup_panel'],
+  angles: ['hero', 'low_angle', 'side', 'rear', 'top_down'] };
 const EASE = { linear: (u) => u, smooth: (u) => u * u * (3 - 2 * u), in: (u) => u * u, out: (u) => 1 - (1 - u) * (1 - u),
   inout: (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2), step: (u) => (u < 1 ? 0 : 1) };
 const ease = (name) => EASE[name] || EASE.smooth;
@@ -56,6 +78,13 @@ const PRESETS = {
   rear: { tg: [0, 22, 0], fit: 32, yaw: 2.6, pitch: 0.22, k: 0 },
   wide: { tg: [0, 30, 0], fit: 78, yaw: -0.6, pitch: 0.16, k: 0 },
   debris: { tg: [0, 30, 0], fit: 44, yaw: -0.9, pitch: 0.3, k: 0 },              // room for what the blast throws up
+  // Macros: tight on one part, wherever it is (on the machine, in the air, in the exploded view). `follow` keeps the
+  // part in the middle of the picture; `slab` cuts away what stands in front of it while the machine is whole.
+  macro_motor: { follow: 'motor', tg: [-4.5, 4.3, -0.5], fit: 6.5, yaw: -1.0, pitch: 0.22, k: 0, slab: 9 },
+  macro_blower: { follow: 'blower', tg: [-4.5, 4.3, 8.6], fit: 6, yaw: -0.3, pitch: 0.2, k: 0, slab: 8 },
+  macro_burner: { follow: 'burner', tg: [8.2, 4.2, 5.5], fit: 5.5, yaw: 0.9, pitch: 0.25, k: 0, slab: 8 },
+  macro_sock: { follow: 'cloth0', tg: [0, 19.5, 0], fit: 4.5, yaw: -0.4, pitch: 0.15, k: 0, slab: 7 },
+  macro_screws: { follow: 'screw7', tg: [-12.5, 37.75, 13.5], fit: 5, yaw: -0.6, pitch: 0.5, k: 0, slab: 7 },
 };
 const NEUTRAL = { values: { vocals: 0.5, air: 0 } };
 
@@ -71,7 +100,7 @@ export class MusicVideoDirector {
   // ------------------------------------------------------------------------------------------ compile
   compile() {
     const A = this.audio, T = this.track, S = this.script, W = (m) => this.warnings.push(m);
-    const known = ['version', 'title', 'meta', 'duration', 'markers', 'events', 'camera', 'tracks', 'rules', 'channels', 'mods', 'phases', 'hud', 'lab_delay', '$schema', 'notes'];
+    const known = ['version', 'title', 'meta', 'duration', 'markers', 'events', 'camera', 'tracks', 'rules', 'channels', 'mods', 'phases', 'hud', 'lab_delay', '$schema', 'notes', 'lights', 'fields', 'tint'];
     for (const k in S) if (!known.includes(k)) W(`unknown key "${k}" in the script`);
     this.phases = { ...((A && A.phases) || (T && T.phases) || {}), ...(S.phases || {}) };   // the script may move any of them
     this.bpm = (A && ((A.grid && A.grid.bpm) || (A.meta && A.meta.bpm))) || (T && T.meta && T.meta.bpm) || 120;
@@ -85,7 +114,8 @@ export class MusicVideoDirector {
     this.signals = new Map();
 
     // --- events: the script's own, then whatever the rules fire
-    const ev = [], cuts = [], kicks = [], dips = [], pulses = [];
+    const ev = [], cuts = [], kicks = [], dips = [], pulses = [], fx = [];
+    this.chartSignals = new Map();
     const push = (t, type, data, where) => {
       if (!ACTIONS.includes(type)) throw new Error(`${where}: unknown action "${type}" (one of ${ACTIONS.join(', ')})`);
       if (!(t >= 0) || t > this.duration) { W(`${where}: ${type} at ${(+t).toFixed(2)} s is outside the song and was dropped`); return; }
@@ -93,12 +123,25 @@ export class MusicVideoDirector {
       else if (type === 'camera_orbit_kick') kicks.push({ t, dyaw: 0, dpitch: 0, zoom: 1, dur: 0.4, ...data });
       else if (type === 'time_scale_dip') dips.push({ t, to: 0.2, attack: 0.05, hold: 0.25, release: 0.5, ...data });
       else if (type === 'density_pulse') pulses.push({ t, attack: 0.03, hold: 0.05, release: 0.4, ...data });
+      else if (FX_ACTIONS.includes(type)) fx.push({ t, type, where, ...data });
+      else if (type === 'group_impulse') {
+        // settled here, so the event that reaches the physics says exactly what to do: which parts, how hard, which way
+        let group = data.group ?? data.part ?? 'all'; const names = groupParts(group);
+        if (!names) throw new Error(`${where}: group_impulse: ${JSON.stringify(group)} names no part or group (${GROUP_NAMES.join(', ')}, a part name, "all")`);
+        if (!['jolt', 'rattle', 'twist', 'spin', undefined].includes(data.kind)) throw new Error(`${where}: group_impulse: kind is jolt, rattle, twist or spin`);
+        if (data.chase) group = chase(names, data);
+        ev.push({ t, type, group, kind: data.kind || 'jolt', dir: data.dir, amount: (data.amount ?? 1) * touch(data), sign: data.alternate && (data.index || 0) % 2 ? -1 : 1, rule: data.rule });
+      }
       else {
         ev.push({ t, type, ...data });
         if (type === 'rearm' && data.reassemble > 0) ev.push({ t: Math.max(0, t - data.reassemble), type: 'reassemble' });   // springs first, then the snap
       }
       if (data.blast === true && type !== 'blast') ev.push({ t, type: 'blast' });
     };
+    // how hard a hit lands: `sensitivity` 0 ignores the velocity, 1 follows it all the way (0.6 unless said)
+    const touch = (d) => lerp(1, clamp(d.intensity ?? 1, 0, 1), clamp(d.sensitivity ?? (d.scale_by_intensity ? 1 : 0.6), 0, 1));
+    // a chase: each firing takes the next `width` parts of the group, `step` further on
+    const chase = (names, d) => { const w = Math.max(1, Math.round(d.width || 1)), st = Math.max(1, Math.round(d.step || (d.chase === true ? 1 : +d.chase || 1))), i0 = (d.index || 0) * st; return Array.from({ length: Math.min(w, names.length) }, (_, k) => names[(i0 + k) % names.length]); };
     // with nothing but an engine track, the track's own events are the lifecycle
     const own = !A && T && Array.isArray(T.events) && S.events === undefined;
     const list = own ? T.events.map(({ t, ...e }) => ({ ...e, at: t })) : S.events === undefined || S.events === 'phases' ? this.stockEvents() : S.events;
@@ -141,7 +184,7 @@ export class MusicVideoDirector {
 
     // --- stress, then the nine channels
     const tr = S.tracks || {};
-    for (const k in tr) if (!['timeScale', 'asciiDensity', 'stress'].includes(k)) W(`unknown track "${k}" (timeScale, asciiDensity, stress)`);
+    for (const k in tr) if (!['timeScale', 'asciiDensity', 'stress', ...Object.keys(LOOKS)].includes(k)) W(`unknown track "${k}" (timeScale, asciiDensity, stress, ${Object.keys(LOOKS).join(', ')})`);
     // a stress track replaces the wear the cycles work out for themselves, unless it says "base": "auto", in which
     // case its keys, lfo and mod are laid over that wear (to push a build-up harder with the music, say)
     const stress = tr.stress ? this.curve(tr.stress, 0, 'tracks.stress', 0, 1, tr.stress.base === 'auto' ? this.autoStress() : null) : own && this.cycles.length === 1 && this.has('track.stress') ? this.signal('track.stress') : this.autoStress();
@@ -183,6 +226,9 @@ export class MusicVideoDirector {
       }
     }
 
+    // --- the looks, the light rig, the emissives and the force fields: a value per frame each, then the rules' pulses
+    this.compileLooks(tr, fx, ev, touch, chase);
+
     // --- index the events by the frame they land on
     ev.sort((a, b) => a.t - b.t || (order[a.type] ?? 2) - (order[b.type] ?? 2));
     this.events = ev; this.byFrame = new Map();
@@ -197,11 +243,135 @@ export class MusicVideoDirector {
     }).sort((a, b) => a.start - b.start);
     const next = (t) => { const c = this.cues.find((x) => x.start > t + 1e-9); return c ? c.start : this.duration + 1; };
     this.cuts = cuts.sort((a, b) => a.t - b.t).map((c, i, all) => {
-      const shots = Array.isArray(c.shots) && c.shots.length ? c.shots : [c.to ?? { yaw: '+1.1' }], until = Math.min(next(c.t), i + 1 < all.length ? all[i + 1].t : Infinity);
-      const hold = c.hold !== undefined ? this.span(c.hold, 'camera_cut.hold') : 0;
-      return { start: c.t, end: hold > 0 ? Math.min(c.t + hold, until) : until, to: shots[(c.index || 0) % shots.length], orbit: +c.orbitSpeed || 0 };
+      if (c.pool !== undefined && !POOLS[c.pool]) throw new Error(`camera_cut: unknown pool "${c.pool}" (${Object.keys(POOLS).join(', ')})`);
+      const shots = Array.isArray(c.shots) && c.shots.length ? c.shots : c.pool ? POOLS[c.pool] : [c.to ?? { yaw: '+1.1' }], until = Math.min(next(c.t), i + 1 < all.length ? all[i + 1].t : Infinity);
+      const hold = c.hold !== undefined ? this.span(c.hold, 'camera_cut.hold') : 0, n = shots.length, k = (c.index || 0) * Math.max(1, Math.round(c.step || 1)) + Math.round(c.offset || 0);
+      // in turn (`step` shots further each firing, starting `offset` in, so two rules can interleave through one pool),
+      // or ("order": "shuffle") in an order that looks random and is the same every time
+      const pick = c.order === 'shuffle' ? Math.floor(hash(k * 7.31 + 1.7) * n) % n : ((k % n) + n) % n;
+      return { start: c.t, end: hold > 0 ? Math.min(c.t + hold, until) : until, to: shots[pick], orbit: +c.orbitSpeed || 0 };
     });
     this.kicks = kicks.sort((a, b) => a.t - b.t).map((k) => ({ ...k, sign: k.alternate && (k.index || 0) % 2 ? -1 : 1, until: k.decay > 0 ? k.t + k.dur + k.decay : next(k.t) }));
+  }
+
+  // One pulse of an instrument: up over `attack`, held, gone over `decay`, handed to fn(frame, 0..1). A hit lands on
+  // the frame it falls in (the nearest one, so never more than half a frame early or late), at full strength there
+  // unless it has an attack.
+  pulse(t0, attack, hold, decay, fn) {
+    const a = Math.max(0, +attack || 0), h = Math.max(0, +hold || 0), d = Math.max(0, +decay || 0), N = this.frames, i0 = clamp(Math.round(t0 * FPS), 0, N - 1), n = Math.ceil((a + h + d) * FPS);
+    for (let i = i0; i <= i0 + n && i < N; i++) {
+      const x = i === i0 ? 0 : Math.max(0, i / FPS - t0), u = d > 0 ? clamp((x - a - h) / d, 0, 1) : 1, e = x < a ? x / a : x <= a + h ? 1 : (1 - u) * (1 - u);
+      if (e > 0) fn(i, e);
+    }
+  }
+  color(c, where) {
+    if (Array.isArray(c) && c.length === 3 && c.every(Number.isFinite)) return c.map((x) => clamp(x, 0, 1));
+    if (typeof c === 'string' && TINTS[c]) return TINTS[c];
+    const m = typeof c === 'string' && /^#([0-9a-f]{6})$/i.exec(c);
+    if (m) return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
+    throw new Error(`${where}: ${JSON.stringify(c)} is not a colour ([r, g, b] from 0 to 1, "#rrggbb", or ${Object.keys(TINTS).join(', ')})`);
+  }
+
+  // tr: the script's tracks; fx: the pulses the rules asked for; ev: the events so far (the core light flares on
+  // blasts and sparks)
+  compileLooks(tr, fx, ev, touch, chase) {
+    const S = this.script, N = this.frames, W = (m) => this.warnings.push(m);
+    // --- keyframed looks
+    const L = this.fx = {};
+    for (const k in LOOKS) L[k] = this.curve(tr[k], LOOKS[k][0], 'tracks.' + k, LOOKS[k][1], LOOKS[k][2]);
+    // "fov": { ..., "dolly": 1 } moves the camera with the lens so the subject keeps its size: a dolly zoom
+    const dolly = this.dolly = new Float32Array(N).fill(1), share = tr.fov && typeof tr.fov === 'object' && !Array.isArray(tr.fov) ? clamp(+tr.fov.dolly || 0, 0, 1) : 0;
+    if (share) for (let i = 0; i < N; i++) dolly[i] = Math.pow(1 / L.fov[i], share);
+    this.pivot = clamp(typeof tr.contrast === 'object' && tr.contrast && !Array.isArray(tr.contrast) ? tr.contrast.pivot ?? 0.35 : 0.35, 0.05, 0.9);
+    // --- tint: one colour, or colours keyed to times; how much of it shows is the tintAmount track
+    const tint = S.tint;
+    this.tints = tint === undefined ? [{ t: 0, c: TINTS.amber }] : tint && typeof tint === 'object' && !Array.isArray(tint) && Array.isArray(tint.keys)
+      ? tint.keys.map((k, i) => ({ t: this.time(k.t ?? k.at ?? 0, `tint.keys[${i}].t`), c: this.color(k.color, `tint.keys[${i}].color`) })).sort((a, b) => a.t - b.t) : [{ t: 0, c: this.color(tint, 'tint') }];
+    if (!this.tints.length) this.tints = [{ t: 0, c: TINTS.amber }];
+
+    // --- the light rig
+    const Ls = S.lights || {}, lk = Ls.key || {}, lr = Ls.rim || {}, lc = Ls.core === false ? null : { bass: 0.3, vocals: 0.2, blast: 1.6, spark: 0.7, ...(Ls.core || {}) }, lsb = Ls.strobe || {};
+    for (const k in Ls) if (!['key', 'rim', 'core', 'strobe', 'ambient'].includes(k)) W(`unknown light "${k}" (key, rim, core, strobe, ambient)`);
+    const T = this.lt = {
+      key: this.curve(lk.intensity, 1, 'lights.key.intensity', 0, 4), az: this.curve(lk.azimuth, RIG.key.azimuth, 'lights.key.azimuth', -1e4, 1e4), el: this.curve(lk.elevation, RIG.key.elevation, 'lights.key.elevation', -1.5, 1.57),
+      ambient: this.curve(Ls.ambient, RIG.ambient, 'lights.ambient', 0, 1), rim: this.curve(lr.intensity, 0, 'lights.rim.intensity', 0, 4),
+      core: this.curve(lc ? lc.intensity : 0, 0, 'lights.core.intensity', 0, 8), strobe: this.curve(lsb.intensity, 0, 'lights.strobe.intensity', 0, 8) };
+    // the key light's orbit: radians a second, everywhere or inside ranges; where a range ends the light stays
+    [].concat(lk.orbit ?? []).forEach((o, n) => {
+      const sp = typeof o === 'number' ? o : +o.speed || 0, w = `lights.key.orbit[${n}]`, a = o.range ? this.time(o.range[0], w) : 0, b = o.range ? this.time(o.range[1], w) : this.duration;
+      for (let i = 0; i < N; i++) T.az[i] += sp * (clamp(i / FPS, a, b) - a);
+    });
+    this.keyStock = lk.azimuth === undefined && lk.elevation === undefined && lk.orbit === undefined;   // then it is exactly the engine's own light
+    this.rimCfg = { azimuth: lr.azimuth ?? RIG.rim.azimuth, elevation: lr.elevation ?? RIG.rim.elevation, power: lr.power ?? RIG.rim.power };
+    this.strobeCfg = { azimuth: lsb.azimuth ?? null, elevation: lsb.elevation ?? null, ambient: lsb.ambient ?? RIG.strobe.ambient };
+    this.coreCfg = lc ? { at: lc.at ?? RIG.core.at, offset: Array.isArray(lc.offset) ? lc.offset : [0, 0, 0], radius: lc.radius ?? RIG.core.radius, glow: lc.glow ?? RIG.core.glow } : null;
+    if (lc && typeof lc.at === 'string' && !groupParts(lc.at)) throw new Error(`lights.core.at: "${lc.at}" is not a part (or give a point, [x, y, z])`);
+    if (lc) {
+      // the firebox breathes with the bass and the voice, and flares when the machine arcs or blows
+      const bass = lc.bass && this.has('curves.bass') ? this.signal('curves.bass') : null, vox = lc.vocals && this.has('curves.vocals') ? this.signal('curves.vocals') : null;
+      if (bass || vox) for (let i = 0; i < N; i++) T.core[i] += (bass ? lc.bass * bass[i] : 0) + (vox ? lc.vocals * vox[i] : 0);
+      for (const e of ev) {
+        if (e.type === 'blast' && lc.blast) this.pulse(e.t, 0, 0.06, lc.blast_decay ?? 0.9, (i, k) => { T.core[i] += lc.blast * k; });
+        else if (e.type === 'spark' && lc.spark) this.pulse(e.t, 0, 0.02, lc.spark_decay ?? 0.16, (i, k) => { T.core[i] += lc.spark * clamp((e.n > 0 ? e.n : 12) / 14, 0.4, 1.2) * k; });
+      }
+    }
+
+    // --- force fields on the exploded view
+    const Fs = S.fields || {}; this.fieldS = {}; this.fieldCfg = {};
+    for (const k in Fs) if (!FIELDS.includes(k) && k !== 'grip') W(`unknown field "${k}" (${FIELDS.join(', ')})`);
+    for (const k of FIELDS) {
+      const c = typeof Fs[k] === 'number' ? { strength: Fs[k] } : Fs[k] || {}, { strength, group, ...rest } = c;
+      if (group !== undefined && group !== null && !groupParts(group)) throw new Error(`fields.${k}.group: ${JSON.stringify(group)} names no part or group`);
+      this.fieldS[k] = this.curve(strength, 0, `fields.${k}.strength`, -4, 4);
+      this.fieldCfg[k] = group === undefined ? rest : { ...rest, parts: group };
+    }
+
+    // --- emissive parts
+    this.glow = new Map();
+    const glow = (name) => { let a = this.glow.get(name); if (!a) this.glow.set(name, (a = new Float32Array(N))); return a; };
+
+    // --- the rules' pulses, in time order
+    const count = this.fxCount = {};
+    for (const p of fx.sort((a, b) => a.t - b.t)) {
+      count[p.type] = (count[p.type] || 0) + 1;
+      const k = touch(p), flip = p.alternate && (p.index || 0) % 2 ? -1 : 1;
+      if (p.type === 'light_pulse') {
+        const which = p.light || 'strobe'; if (!LIGHTS.includes(which)) throw new Error(`${p.where}: light_pulse: light is one of ${LIGHTS.join(', ')}`);
+        const a = (p.amount ?? 1) * k, arr = T[which];
+        this.pulse(p.t, p.attack ?? 0, p.hold ?? 0.017, p.decay ?? 0.12, (i, e) => { arr[i] += a * e; });
+      } else if (p.type === 'highlight_group' || p.type === 'highlight_part') {
+        const spec = p.group ?? p.part ?? 'all', all = groupParts(spec);
+        if (!all) throw new Error(`${p.where}: ${p.type}: ${JSON.stringify(spec)} names no part or group (${GROUP_NAMES.join(', ')}, a part name, "all")`);
+        const a = clamp((p.amount ?? 1) * k, 0, 1);
+        for (const name of p.chase ? chase(all, p) : all) { const arr = glow(name); this.pulse(p.t, p.attack ?? 0, p.hold ?? 0.03, p.decay ?? 0.22, (i, e) => { arr[i] = Math.max(arr[i], a * e); }); }
+      } else if (p.type === 'force_field_pulse') {
+        const f = p.field || 'radial_pulse'; if (!FIELDS.includes(f)) throw new Error(`${p.where}: force_field_pulse: field is one of ${FIELDS.join(', ')}`);
+        const a = (p.amount ?? 1) * k * flip * (p.direction === 'in' ? -1 : 1), arr = this.fieldS[f];
+        this.pulse(p.t, p.attack ?? 0, p.hold ?? 0.05, p.decay ?? 0.1, (i, e) => { arr[i] += a * e; });
+      } else if (p.type === 'camera_roll_kick') {
+        const a = (p.angle ?? p.amount ?? 0.1) * k * (p.alternate === false ? 1 : (p.index || 0) % 2 ? -1 : 1);   // left, right, left... unless told not to
+        this.pulse(p.t, p.attack ?? 0.02, p.hold ?? 0, p.decay ?? 0.35, (i, e) => { L.roll[i] += a * e; });
+      } else if (p.type === 'invert_flash') {
+        const n = clamp(Math.round(p.frames ?? 2), 1, 30), i0 = clamp(Math.round(p.t * FPS), 0, N - 1), a = clamp(p.amount ?? 1, 0, 1);
+        for (let i = i0; i < Math.min(N, i0 + n); i++) L.invert[i] = Math.max(L.invert[i], a);
+      } else if (p.type === 'glitch_pulse') {
+        const a = clamp((p.amount ?? 0.7) * k, 0, 1);
+        this.pulse(p.t, p.attack ?? 0, p.hold ?? 0.034, p.decay ?? 0.1, (i, e) => { L.glitch[i] = Math.max(L.glitch[i], a * e); });
+      } else if (p.type === 'fov_kick') {
+        const a = lerp(1, p.amount ?? 1.25, k), dz = clamp(+p.dolly || 0, 0, 1); if (!(a > 0)) throw new Error(`${p.where}: fov_kick: amount is a factor above 0 (1.3 is 30% wider)`);
+        this.pulse(p.t, p.attack ?? 0.02, p.hold ?? 0, p.decay ?? 0.3, (i, e) => { const f = Math.pow(a, e); L.fov[i] *= f; if (dz) dolly[i] *= Math.pow(1 / f, dz); });
+      }
+    }
+    for (const k in LOOKS) for (let i = 0; i < N; i++) L[k][i] = clamp(L[k][i], LOOKS[k][1], LOOKS[k][2]);
+    for (const k of ['key', 'rim', 'core', 'strobe']) for (let i = 0; i < N; i++) T[k][i] = clamp(T[k][i], 0, 8);
+    for (let i = 0; i < N; i++) T.ambient[i] = clamp(T.ambient[i], 0, 1);
+    // is the lens or the tilt ever off neutral? then the director has a camera even with no cue of its own
+    this.lensed = L.fov.some((x) => x !== 1) || L.roll.some((x) => x !== 0) || dolly.some((x) => x !== 1);
+    // the spring that holds the exploded view firms up round the stretches where a field plays, and lets go between
+    const on = new Float32Array(N); let any = false;
+    for (const k of FIELDS) { const a = this.fieldS[k]; for (let i = 0; i < N; i++) { a[i] = clamp(a[i], -4, 4); if (Math.abs(a[i]) > 1e-3) { on[i] = 1; any = true; } } }
+    this.fielded = any; const g = clamp(Fs.grip ?? 1, 0, 1);
+    this.grip = any ? smooth(on, 61).map((x) => clamp(x * 4, 0, 1) * g) : on;
   }
 
   // The lifecycle the analysis itself proposes: one build-up, one blast, one reassembly, on its phases.
@@ -261,8 +431,24 @@ export class MusicVideoDirector {
     if (kind === 'curves' && A && A.curves && A.curves[key]) return { a: A.curves[key], fps };
     if (kind === 'tag_curves' && A && A.tag_curves && A.tag_curves[key]) return { a: A.tag_curves[key], fps };
     if (kind === 'channels' && this.ch && this.ch[key]) return { a: this.ch[key], fps: FPS };
+    if (kind === 'hit_chart' && A && A.hit_chart && Array.isArray(A.hit_chart[key])) return { a: this.lane(key), fps: FPS };
     if ((kind === 'track' || kind === 'curves') && T && T.frames && T.frames.length && typeof T.frames[0][key] === 'number') return { a: T.frames.map((f) => f[key]), fps: T.fps || FPS };
     return null;
+  }
+  // the hits of one lane of the analysis's chart
+  chart(lane, where) {
+    const hc = this.audio && this.audio.hit_chart;
+    if (!hc) throw new Error(`${where}: this analysis has no hit_chart (encode the song again with dryer-audio-encoder 2.1 or later)`);
+    if (!Array.isArray(hc[lane])) throw new Error(`${where}: the hit chart has no lane "${lane}" (${Object.keys(hc).join(', ')})`);
+    return hc[lane];
+  }
+  // ...and the lane as a curve: each hit at its velocity on the frame it falls in, dying away over 80 ms, so a lane
+  // can feed a track's "mod" or a field's strength as well as trigger a rule
+  lane(key) {
+    let o = this.chartSignals.get(key); if (o) return o;
+    o = new Float32Array(this.frames);
+    for (const h of this.audio.hit_chart[key]) this.pulse(h.t, 0, 0, 0.08, (i, e) => { o[i] = Math.max(o[i], h.vel * e); });
+    this.chartSignals.set(key, o); return o;
   }
   signal(name) {
     let o = this.signals.get(name); if (o) return o;
@@ -285,6 +471,10 @@ export class MusicVideoDirector {
         if (e.intensity < (g.min_intensity ?? 0) || (e.confidence ?? 1) < (g.min_confidence ?? 0)) continue;
         out.push({ t: e.t, intensity: e.intensity });
       }
+    } else if (typeof src === 'string' && src.startsWith('hit_chart.')) {
+      // every hit of the lane inside the range whose velocity passes; "every" and "offset" then count what the cooldown leaves
+      const lo = g.min_vel ?? 0, hi = g.max_vel ?? 1, minDur = g.min_dur ?? 0;
+      for (const h of this.chart(src.slice(10), where)) if (h.vel >= lo && h.vel <= hi && h.dur >= minDur) out.push({ t: h.t, intensity: h.vel, dur: h.dur });
     } else if (src === 'grid.beats' || src === 'grid.downbeats') {
       const list = src === 'grid.beats' ? this.beats : this.downbeats, every = Math.max(1, Math.round(g.every || 1)), off = Math.round(g.offset || 0);
       list.forEach((t, i) => { if ((((i - off) % every) + every) % every === 0) out.push({ t, intensity: 1 }); });
@@ -297,13 +487,17 @@ export class MusicVideoDirector {
         if (v >= thr) { if (up && edge !== 'falling') { let pk = v; for (let j = i; j < Math.min(N, i + 6); j++) pk = Math.max(pk, a[j]); out.push({ t: i / FPS, intensity: pk }); } up = false; if (v > thr + hy) down = true; }
         if (v < thr) { if (down && edge !== 'rising') out.push({ t: i / FPS, intensity: 1 - v }); down = false; if (v < thr - hy) up = true; }
       }
-    } else throw new Error(`${where}: trigger.source ${JSON.stringify(src)} is not in the analysis (curves.*, tag_curves.*, channels.*, novelty_events, grid.beats, grid.downbeats)`);
+    } else throw new Error(`${where}: trigger.source ${JSON.stringify(src)} is not in the analysis (curves.*, tag_curves.*, channels.*, hit_chart.<${LANES.join('|')}>, novelty_events, grid.beats, grid.downbeats)`);
     out = out.filter((f) => f.t >= t0 && f.t <= t1).sort((a, b) => a.t - b.t);
     if (g.when) { const w = this.signal(g.when.source), lo = g.when.min ?? -Infinity, hi = g.when.max ?? Infinity; out = out.filter((f) => { const v = w[clamp(Math.round(f.t * FPS), 0, N - 1)]; return v >= lo && v <= hi; }); }
     if (g.quantize) { const list = /bar|down/.test(g.quantize) ? this.downbeats : this.beats; if (list.length) out = out.map((f) => ({ ...f, t: list.reduce((b, x) => (Math.abs(x - f.t) < Math.abs(b - f.t) ? x : b), list[0]) })); }
     if (g.delay) out = out.map((f) => ({ ...f, t: f.t + this.span(g.delay, where + '.trigger.delay') }));
     const cool = g.cooldown ? this.span(g.cooldown, where + '.trigger.cooldown') : 0, kept = []; let last = -Infinity;
     for (const f of out) if (f.t - last >= cool - 1e-9) { kept.push(f); last = f.t; }
+    if (typeof src === 'string' && src.startsWith('hit_chart.') && (g.every > 1 || g.offset)) {
+      const every = Math.max(1, Math.round(g.every || 1)), off = Math.round(g.offset || 0), all = kept.splice(0);
+      all.forEach((f, i) => { if ((((i - off) % every) + every) % every === 0) kept.push(f); });
+    }
     return g.max > 0 ? kept.slice(0, g.max) : kept;
   }
 
@@ -397,6 +591,13 @@ export class MusicVideoDirector {
   reset() { if (!this.saved) this.saved = { ...TL }; }
   restore() { if (this.saved) Object.assign(TL, this.saved); this.saved = null; }
   timeScale(frame) { return this.ts[clamp(frame, 0, this.frames - 1)]; }
+  // the force fields for a frame, as BlastController.update takes them, or null while none plays
+  fields(frame) {
+    if (!this.fielded) return null;
+    const i = clamp(frame, 0, this.frames - 1), S = this.fieldS, C = this.fieldCfg, r = S.radial_pulse[i], s = S.orbital_swirl[i], w = S.vertical_wave[i], g = this.grip[i];
+    if (!(g > 0) && !r && !s && !w) return null;
+    return { grip: g, radial: { ...C.radial_pulse, s: r }, swirl: { ...C.orbital_swirl, s }, wave: { ...C.vertical_wave, s: w } };
+  }
   sample(t, frame, bus) {
     const i = clamp(frame, 0, this.frames - 1), v = {};
     Object.assign(TL, this.cycleAt(t).TL);
@@ -418,23 +619,46 @@ export class MusicVideoDirector {
   at(a, t) { return a ? a[clamp(Math.floor(t * FPS + 1e-6), 0, this.frames - 1)] : 0; }
   density(t) { return this.at(this.dens, t); }
   // { gain, fill, glitch, shake } to add to the picture and the HUD at time t
-  look(t) { const m = this.mods; return { gain: this.at(m.gain, t) + this.at(m.bloom, t), fill: this.at(m.fill, t), glitch: this.at(m.glitch, t), shake: this.at(m.shake, t) }; }
+  //   and the shader looks: contrast, gamma, pivot, invert (0..1), tear (0..1), tint ([r, g, b]) and tintAmount
+  look(t) {
+    const m = this.mods, f = this.fx;
+    return { gain: this.at(m.gain, t) + this.at(m.bloom, t), fill: this.at(m.fill, t), glitch: this.at(m.glitch, t), shake: this.at(m.shake, t),
+      contrast: this.at(f.contrast, t), gamma: this.at(f.gamma, t), pivot: this.pivot, invert: this.at(f.invert, t), tear: this.at(f.glitch, t), tint: this.tintAt(t), tintAmount: this.at(f.tintAmount, t) };
+  }
+  tintAt(t) {
+    const K = this.tints; let j = 0; while (j < K.length - 1 && t >= K[j + 1].t) j++;
+    const a = K[j], b = K[j + 1]; if (!b || t <= a.t) return a.c;
+    const u = clamp((t - a.t) / Math.max(1e-9, b.t - a.t), 0, 1); return [0, 1, 2].map((i) => lerp(a.c[i], b.c[i], u));
+  }
+  // the light rig at time t, as renderer/LightRig.js takes it
+  lights(t) {
+    const T = this.lt, c = this.coreCfg;
+    return { key: this.keyStock ? { dir: KEY_DIR, intensity: this.at(T.key, t) } : { azimuth: this.at(T.az, t), elevation: this.at(T.el, t), intensity: this.at(T.key, t) },
+      ambient: this.at(T.ambient, t), rim: { ...this.rimCfg, intensity: this.at(T.rim, t) }, core: c ? { ...c, intensity: this.at(T.core, t) } : { intensity: 0 }, strobe: { ...this.strobeCfg, intensity: this.at(T.strobe, t) } };
+  }
+  // how brightly a part glows at time t (0..1)
+  glowOf(name, t) { const a = this.glow.get(name); return a ? this.at(a, t) : 0; }
 
   // --- camera -------------------------------------------------------------------------------------
   preset(name, rig) {
     if (name === 'asm' || name === 'exp' || name === 'home') return rig.stock(name);
     const p = PRESETS[name]; if (!p) { this.warnings.push(`unknown camera preset "${name}" (${['asm', 'exp', 'home', ...Object.keys(PRESETS)].join(', ')})`); return rig.stock('asm'); }
-    return { tg: p.tg.slice(), D: rig.dist(p.fit), yaw: p.yaw, pitch: p.pitch, k: p.k };
+    return { tg: p.tg.slice(), D: rig.dist(p.fit), yaw: p.yaw, pitch: p.pitch, k: p.k, follow: p.follow || null, slab: p.slab || 0 };
   }
   // A pose is a preset name, "auto" (the engine's own lifecycle camera), or { preset?, tg?, D?, fit?, zoom?, yaw?,
-  // pitch?, k? }. What is left out is taken from `base`; a number written as a signed string ("+0.6") is added to it.
+  // pitch?, k?, fov?, roll?, follow?, slab? }. What is left out is taken from `base`; a number written as a signed
+  // string ("+0.6") is added to it. `follow` names a part to keep in the middle of the picture (null lets go of it;
+  // so does giving a `tg`), `fov` scales the field of view, `roll` tilts the camera, `slab` cuts away the foreground.
   pose(spec, base, rig) {
     if (spec === 'auto') return { auto: true };
     const b = base && !base.auto ? base : rig.stock('asm');
     if (typeof spec === 'string') return this.preset(spec, rig);
-    const p = spec.preset ? this.preset(spec.preset, rig) : { tg: b.tg.slice(), D: b.D, yaw: b.yaw, pitch: b.pitch, k: b.k };
+    const p = spec.preset ? this.preset(spec.preset, rig) : { tg: b.tg.slice(), D: b.D, yaw: b.yaw, pitch: b.pitch, k: b.k, follow: b.follow || null, slab: b.slab || 0 };
+    if (!spec.preset) { if (b.fov !== undefined) p.fov = b.fov; if (b.roll !== undefined) p.roll = b.roll; }
     const num = (v, cur) => (typeof v === 'string' && /^[+-]/.test(v.trim()) ? cur + +v : +v);
-    if (Array.isArray(spec.tg)) p.tg = spec.tg.map((v, i) => num(v, p.tg[i]));
+    if (Array.isArray(spec.tg)) { p.tg = spec.tg.map((v, i) => num(v, p.tg[i])); p.follow = null; }
+    if (spec.follow !== undefined) { if (spec.follow !== null && !groupParts(spec.follow)) throw new Error(`camera: follow: "${spec.follow}" is not a part`); p.follow = spec.follow; }
+    for (const k of ['fov', 'roll', 'slab']) if (spec[k] !== undefined) { p[k] = num(spec[k], p[k] ?? (k === 'fov' ? 1 : 0)); if (!Number.isFinite(p[k])) throw new Error(`camera: ${JSON.stringify(spec)} does not give a finite ${k}`); }
     if (spec.fit !== undefined) p.D = rig.dist(+spec.fit);
     if (spec.D !== undefined) p.D = num(spec.D, p.D);
     if (spec.zoom !== undefined) p.D /= Math.max(1e-3, +spec.zoom);
@@ -444,8 +668,18 @@ export class MusicVideoDirector {
   }
   mix(a, b, u, t, rig, bus) {
     const A = a.auto ? rig.directed(t, bus || NEUTRAL) : a, B = b.auto ? rig.directed(t, bus || NEUTRAL) : b;
-    if (u >= 1) return { tg: B.tg.slice(), D: B.D, yaw: B.yaw, pitch: B.pitch, k: B.k };
-    return { tg: [0, 1, 2].map((i) => lerp(A.tg[i], B.tg[i], u)), D: Math.exp(lerp(Math.log(A.D), Math.log(B.D), u)), yaw: lerp(A.yaw, B.yaw, u), pitch: lerp(A.pitch, B.pitch, u), k: lerp(A.k, B.k, u) };
+    // a pose that has arrived keeps the part it follows (camera() finds the part each frame); on the way there the
+    // move runs between where the two poses are looking now
+    if (u >= 1) return { tg: B.tg.slice(), D: B.D, yaw: B.yaw, pitch: B.pitch, k: B.k, fov: B.fov ?? 1, roll: B.roll ?? 0, slab: B.slab || 0, follow: B.follow || null };
+    const ta = this.target(A, rig), tb = this.target(B, rig);
+    return { tg: [0, 1, 2].map((i) => lerp(ta[i], tb[i], u)), D: Math.exp(lerp(Math.log(A.D), Math.log(B.D), u)), yaw: lerp(A.yaw, B.yaw, u), pitch: lerp(A.pitch, B.pitch, u), k: lerp(A.k, B.k, u),
+      fov: Math.exp(lerp(Math.log(A.fov ?? 1), Math.log(B.fov ?? 1), u)), roll: lerp(A.roll ?? 0, B.roll ?? 0, u), slab: lerp(A.slab || 0, B.slab || 0, u), follow: null };
+  }
+  // where a pose is looking: at its part, wherever that is this frame, or at its own target. While poses are being
+  // resolved there is no "this frame", and the part's home stands in.
+  target(p, rig) {
+    const w = p.follow && !this.resolving && rig.locate ? rig.locate(p.follow) : null;
+    return w || p.tg;
   }
   cue(i, t, rig, bus) {
     const c = this.cues[i], r = this.poses[i], u = c.end > c.start ? c.ease(clamp((t - c.start) / (c.end - c.start), 0, 1)) : 1;
@@ -459,7 +693,7 @@ export class MusicVideoDirector {
   // Poses depend on the picture's proportions (a preset is a framing, not a distance), so they are resolved against
   // the rig, once per grid.
   resolve(rig) {
-    this.poses = []; this.posesFor = rig.grid;
+    this.poses = []; this.posesFor = rig.grid; this.resolving = true;
     this.cues.forEach((c, i) => {
       const prev = i ? (this.poses[i - 1].to.auto ? { auto: true } : this.cue(i - 1, c.start, rig, null)) : { auto: true };
       const from = c.from !== undefined ? this.pose(c.from, prev, rig) : prev;
@@ -469,11 +703,12 @@ export class MusicVideoDirector {
       this.poses.push({ from, to });
     });
     for (const c of this.cuts) { const base = this.scripted(c.start, rig, null) || rig.stock('asm'); c.pose = this.pose(c.to, base, rig); if (c.pose.auto) c.pose = base; }
+    this.resolving = false;
   }
   // The camera at time t: { tg, D, yaw, pitch, k }, or null when the script has no camera of its own (the engine's
   // lifecycle camera then plays). A function of t only.
   camera(t, rig, bus) {
-    if (!this.cues.length && !this.cuts.length && !this.kicks.length) return null;
+    if (!this.cues.length && !this.cuts.length && !this.kicks.length && !this.lensed) return null;
     if (this.posesFor !== rig.grid) this.resolve(rig);
     let p = this.scripted(t, rig, bus) || this.mix({ auto: true }, { auto: true }, 1, t, rig, bus);
     for (let i = this.cuts.length - 1; i >= 0; i--) { const c = this.cuts[i]; if (c.start <= t) { if (t < c.end) { p = { ...c.pose, tg: c.pose.tg.slice() }; p.yaw += c.orbit * (t - c.start); } break; } }
@@ -483,6 +718,9 @@ export class MusicVideoDirector {
       p.yaw += k.sign * k.dyaw * g; p.pitch += k.dpitch * g; p.D *= Math.pow(k.zoom > 0 ? 1 / k.zoom : 1, g);
     }
     p.yaw += this.at(this.mods.sway, t);
+    if (p.follow) { p.tg = this.target(p, rig).slice(); }
+    // the lens and the tilt: the pose's own, times the fov track and its kicks, plus the roll track and its kicks
+    p.fov = clamp((p.fov ?? 1) * this.at(this.fx.fov, t), 0.3, 3); p.roll = (p.roll ?? 0) + this.at(this.fx.roll, t); p.D *= this.at(this.dolly, t);
     p.pitch = clamp(p.pitch, -1.45, 1.5); p.D = clamp(p.D, 12, 3000);
     return p;
   }
@@ -494,7 +732,10 @@ export class MusicVideoDirector {
     return { title: this.script.title || null, duration: this.duration, frames: this.frames, bpm: this.bpm, phases: this.phases,
       cycles: this.cycles.map((c) => ({ arm: c.arm, boom: c.boom, reassemble: c.re, end: c.end })), booms: this.booms.slice(), events: n,
       rules: this.ruleReport, cameraCues: this.cues.length, cameraCuts: this.cuts.length, orbitKicks: this.kicks.length,
-      timeScale: { min: tmin }, density: { min: this.minDensity, max: this.maxDensity }, warnings: this.warnings.slice() };
+      timeScale: { min: tmin }, density: { min: this.minDensity, max: this.maxDensity }, warnings: this.warnings.slice(),
+      // the hit chart the rules had to work with, and what was compiled for the lights, the looks, the parts and the fields
+      hitChart: this.audio && this.audio.hit_chart ? Object.fromEntries(Object.entries(this.audio.hit_chart).map(([k, v]) => [k, v.length])) : null,
+      pulses: { ...this.fxCount }, glowing: [...this.glow.keys()], fields: this.fielded, lensed: this.lensed };
   }
   // which cycle the song is in at time t, for the HUD: { act, acts, formed }
   act(t) { const c = this.cycleAt(t); return { act: c.index + 1, acts: this.cycles.length, formed: c.formed }; }

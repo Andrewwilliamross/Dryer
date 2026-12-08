@@ -14,6 +14,8 @@
 //                                   fire('form') fire('drop') fire('rearm'): the exploded view without a blast, the
 //                                   exploded view let fall, and the machine whole again mid-song
 //   timeScale                       simulation seconds per second of the show (1 unless a director scripts it)
+//   fields                          force fields playing on the exploded view this frame (null unless a director scripts them)
+//   fire('group_impulse', {...})    a jolt, rattle, twist or spin burst on a named group of parts
 //
 // A driver fills the channels every frame. The default TimelineDriver plays the whole 50-second lifecycle from
 // the clock alone. An external audio system replaces it with setDriver({ reset(), sample(t, frame, bus) }) or
@@ -81,7 +83,7 @@ export class SignalBus {
   }
   reset() {
     for (const k of CHANNELS) this.values[k] = k === 'brightness' ? 0.5 : 0;
-    this.values.phase = 0; this.t = 0; this.frame = 0; this.faults = []; this.prevSnare = 0; this.timeScale = 1;
+    this.values.phase = 0; this.t = 0; this.frame = 0; this.faults = []; this.prevSnare = 0; this.timeScale = 1; this.fields = null;
     this.driver.reset();
   }
 
@@ -107,6 +109,8 @@ export class SignalBus {
     const v = this.driver.sample(this.t, frame, this);
     // simulation seconds per second of the show for this frame; only a director's driver scripts it
     this.timeScale = this.driver.timeScale ? this.driver.timeScale(frame) : 1;
+    // force fields on the exploded view for this frame (see BlastController); likewise only a director's
+    this.fields = this.driver.fields ? this.driver.fields(frame) : null;
     for (const k of CHANNELS) this.values[k] = clamp(k in this.override ? this.override[k] : v[k] ?? 0, 0, 1);
     this.values.phase = phaseOf(this.t);
     // a snare hit is also a spark trigger, so percussion works with no explicit events

@@ -107,13 +107,13 @@ Marker names are letters, digits and underscores. A marker may be written in ter
 
 | a pose is | |
 | --- | --- |
-| a preset name | `asm`, `exp`, `home` (the engine's stock framings), `closeup_drum`, `closeup_door`, `closeup_panel`, `hero`, `low_angle`, `top_down`, `side`, `rear`, `wide`, `debris` |
-| `{ preset?, tg?, D?, fit?, zoom?, yaw?, pitch?, k? }` | what is left out is kept from the pose before; `fit` is the radius of the sphere that fills the short side of the picture, so a framing survives a change of window; `zoom` divides the distance; a number written as a signed string is relative (`"yaw": "+6.2832"` is one full orbit) |
+| a preset name | `asm`, `exp`, `home` (the engine's stock framings), `closeup_drum`, `closeup_door`, `closeup_panel`, `hero`, `low_angle`, `top_down`, `side`, `rear`, `wide`, `debris`, and the macros `macro_motor`, `macro_blower`, `macro_burner`, `macro_sock`, `macro_screws` |
+| `{ preset?, tg?, D?, fit?, zoom?, yaw?, pitch?, k?, fov?, roll?, follow?, slab? }` | what is left out is kept from the pose before; `fit` is the radius of the sphere that fills the short side of the picture, so a framing survives a change of window; `zoom` divides the distance; a number written as a signed string is relative (`"yaw": "+6.2832"` is one full orbit). `fov` scales the field of view (1 is the stock lens, 1.5 a wide angle), `roll` tilts the camera about its line of sight (radians), `follow` names a part to keep in the middle of the picture wherever it goes, `slab` brings the near plane up to that many inches in front of the target, which cuts away whatever stands between the camera and a part inside the machine |
 | `"auto"` | the engine's own lifecycle camera, for the cycle the song is in |
 
 An absolute heading is reached the short way round; only a relative one turns the long way. `ease` is `linear`, `smooth` (the default), `in`, `out`, `inout` or `step`. The camera at a given time is computed from that time alone, so seeking backward leaves nothing behind. With no `camera` at all the stock lifecycle camera plays.
 
-**`tracks`** are `timeScale`, `asciiDensity` and `stress`. Each is a number, a list of keys, or `{ keys, lfo, mod }`. A `stress` track replaces the wear the cycles work out for themselves, unless it says `"base": "auto"`, which lays its keys, lfo and mod over that wear (`{ "base": "auto", "mod": [{ "source": "curves.rms", "amount": 0.3, "range": [a, b] }] }` pushes a build-up harder where the song is loud).
+**`tracks`** are `timeScale`, `asciiDensity`, `stress`, and the looks: `fov`, `roll`, `contrast`, `gamma`, `tintAmount`, `invert`, `glitch` (see *The v2 instruments*). Each is a number, a list of keys, or `{ keys, lfo, mod }`. A `stress` track replaces the wear the cycles work out for themselves, unless it says `"base": "auto"`, which lays its keys, lfo and mod over that wear (`{ "base": "auto", "mod": [{ "source": "curves.rms", "amount": 0.3, "range": [a, b] }] }` pushes a build-up harder where the song is loud).
 
 - `keys`: `{ "t", "v", "ease" }`; the ease shapes the move that arrives at the key.
 - `lfo`: `{ "range": [a, b], "period": "2bar", "min": 0.4, "max": 1, "phase": 0, "fade": 0.5 }`, a cosine between `min` and `max`, faded in and out at the ends of its range.
@@ -130,6 +130,7 @@ An absolute heading is reached the short way round; only a relative one turns th
 | `curves.*`, `tag_curves.*`, `channels.*` | when the signal crosses `threshold` (default 0.5) on a `rising` (default), `falling` or `both` edge, re-arming once it has moved `hysteresis` (0.05) back past it |
 | `novelty_events` | on each event that passes `labels`, `bands`, `min_intensity`, `min_confidence` |
 | `grid.beats`, `grid.downbeats` | on every `every`-th one, starting at `offset` |
+| `hit_chart.kick`, `.snare`, `.hihat`, `.bass_note`, `.vocal_chop`, `.perc_stab` | on each hit of that lane of the analysis's hit chart with a velocity of at least `min_vel` (and at most `max_vel`, and lasting at least `min_dur`); after the `cooldown`, on every `every`-th of what is left, starting at `offset` |
 
 Any trigger also takes `cooldown` (seconds, `"2b"`, `"1bar"`), `max`, `delay`, `quantize` (`"beat"` or `"bar"`), and `when: { source, min, max }` to fire only while another signal is in a range.
 
@@ -140,6 +141,9 @@ Any trigger also takes `cooldown` (seconds, `"2b"`, `"1bar"`), `max`, `delay`, `
 | `camera_orbit_kick` | `dyaw`, `dpitch`, `zoom`, `dur` (0.4 s), `alternate` (left, right, left…), `decay` (ease back over this long; default: stay until the next cue), `scale_by_intensity` |
 | `time_scale_dip` | `to`, `attack`, `hold`, `release` |
 | `density_pulse` | `to` (a density) or `amount` (a factor), `attack`, `hold`, `release` |
+| `light_pulse`, `highlight_group`, `highlight_part`, `group_impulse`, `force_field_pulse`, `camera_roll_kick`, `fov_kick`, `invert_flash`, `glitch_pulse` | the v2 instruments, below |
+
+`camera_cut` also takes `"pool"`: `macro` (the five macro presets), `closeups` or `angles`, taken in turn, one per firing; `step` and `offset` let two rules interleave through one pool (kicks on the even shots, hats on the odd ones), and `"order": "shuffle"` takes them in an order that looks random and is the same every time.
 
 Any action may add `"blast": true` to fire a blast with it.
 
@@ -161,6 +165,66 @@ Any action may add `"blast": true` to fire a blast with it.
 
 **`channels`** re-feeds any of the nine bus channels from any signal: `{ "kick": { "source": "curves.kick", "gain": 1, "bias": 0 } }`. Without it they are shaped as the encoder's engine track shapes them, cycle by cycle: kicks and sparks grow with wear, the drum never stops once running, the freed drum coasts on the bass and stops for reassembly.
 
+### The v2 instruments
+
+The analysis's `hit_chart` (dryer-audio-encoder 2.1) holds every kick, snare, hi-hat, bass note, vocal chop and stab of the song to the millisecond, uncapped. A rule on `hit_chart.<lane>` fires on each of them, and its action lands on the frame the hit falls in (never more than half a frame, 8 ms, either side). These are the things a lane can play, so a fast rhythm moves one part of the picture instead of shaking all of it:
+
+```json
+{ "range": ["bar:9", "bar:17"],
+  "trigger": { "source": "hit_chart.hihat", "min_vel": 0.3, "every": 1, "offset": 0, "cooldown": 0.05 },
+  "action":  { "type": "highlight_group", "group": "fasteners", "chase": true } }
+```
+
+| action `type` | does | parameters |
+| --- | --- | --- |
+| `light_pulse` | pulses one light of the rig | `light`: `strobe` (the default), `key`, `rim`, `core`, `ambient`; `amount`, `attack`, `hold`, `decay` |
+| `highlight_group`, `highlight_part` | lights parts up: faces past the fill and the depth fade, outline harder than any other | `group` / `part`; `amount` (0..1), `attack`, `hold`, `decay`; `chase` steps through the group one firing at a time (`width` parts lit, `step` further on each time) |
+| `group_impulse` | moves a group physically | `group`; `kind`: `jolt` (a shove that springs back; `amount` in inches), `rattle` (the same, ringing, each part its own way), `twist` (radians), `spin` (a burst of speed on what turns, rad/s at the drum); `dir`: `out`, `up`, `random` or `[x, y, z]`; `alternate`; `chase` |
+| `force_field_pulse` | pulses a force field on the exploded view | `field`: `radial_pulse` (default), `orbital_swirl`, `vertical_wave`; `amount`, `direction`: `out` / `in`, `alternate`, `attack`, `hold`, `decay` |
+| `camera_roll_kick` | a Dutch-angle kick that settles back | `angle` (radians); left, right, left… unless `"alternate": false`; `attack`, `decay` |
+| `fov_kick` | a lens punch | `amount` (a factor: 1.3 is 30% wider); `dolly` (0..1: how much of it the camera's distance takes up, so the subject keeps its size); `attack`, `decay` |
+| `invert_flash` | black on white | `frames` (2) |
+| `glitch_pulse` | tears rows of characters sideways | `amount` (0..1), `hold`, `decay` |
+
+Every one of them takes `sensitivity` (0..1, default 0.6): how far the hit's velocity scales it. They are compiled into a value per frame when the script is loaded, so, like the camera, they are functions of the frame number and a seek leaves nothing behind; `group_impulse` is the exception, an event the physics replays like a blast.
+
+**Part groups.** `cabinet` (base, sides, back, top plate, control panel, front cover, door seal, door), `drum` (drum, bulkheads, belt, rollers, lint filter, heater duct), `motor` (motor, rotor, idler), `blower` (wheel, housing, exhaust), `burner` (burner, gas valve, funnel, pipe), `fasteners` (the 24 screws), `laundry` (four towels and the sock), `harness`. A group is given as one of those names, a part name (`"top"`, `"screw7"`), `"all"`, or a list of any of them. A part still on the machine is moved through what holds it (a part carried by the frame is offset on the frame; a part on a joint has the joint's anchor moved), so a jolt never breaks anything; a part that is loose takes a real impulse.
+
+**`lights`** is the rig. Left out, it is the engine's single light, pixel for pixel, plus a core light that breathes with the music.
+
+```json
+"lights": {
+  "key":    { "azimuth": 0.74, "elevation": 0.77, "intensity": 1, "orbit": [ { "range": ["bar:8", "bar:9"], "speed": 2.6 } ] },
+  "rim":    { "intensity": 0.9, "azimuth": 0.5, "elevation": 0.75, "power": 2.2 },
+  "core":   { "at": "drum", "radius": 18, "intensity": 0, "bass": 0.3, "vocals": 0.2, "blast": 1.6, "spark": 0.7, "glow": 0.5 },
+  "strobe": { "ambient": 0.35 },
+  "ambient": 0.2
+}
+```
+
+- `key` is a directional light: `azimuth` (radians round the vertical; 0 is from the front), `elevation`, `intensity`, and `orbit`, radians a second, everywhere (a number) or inside ranges. Swept round, the shading and the character ramp travel across the drum and the cabinet.
+- `rim` is fixed to the camera and brightens faces that turn away from the eye, which keeps a silhouette apart from what is behind it.
+- `core` is a point light inside the machine: `at` a part, which it follows when the machine hops or comes apart, or at a point `[x, y, z]`. It lights the faces that look at it and puts a glow on the picture round itself. By itself it follows the bass and the vocals and flares on every `blast` and `spark`; set those to 0, or `"core": false`, for none of it.
+- `strobe` is a flash from the camera's side (or from `azimuth` / `elevation`) with an `ambient` share, meant for `light_pulse`.
+
+Every `intensity`, the key's `azimuth` and `elevation`, and `ambient` are tracks: a number, keys, or `{ keys, lfo, mod }`. The brightness matching of coarse character grids is unaffected: both grids are lit by the same rig before they are compared.
+
+**The looks** are tracks: `contrast` (1 is neutral; above it the darks crush to nothing and the outlines, which sit well above the pivot, come through harder; `{ "keys": […], "pivot": 0.35 }` moves the pivot), `gamma`, `fov` (with `"dolly": 1` the camera moves with the lens, a dolly zoom), `roll`, `invert`, `glitch`, and `tintAmount`. The picture is monochrome until `tintAmount` is above 0; **`tint`** is then the colour: `"amber"`, `"red"`, `"cyan"`, `"blue"`, `"green"`, `"#rrggbb"`, `[r, g, b]`, or `{ "keys": [ { "t": "bar:9", "color": "amber" }, { "t": "bar:11", "color": "cyan" } ] }`.
+
+**`fields`** play on the exploded view only, and never take a part out of the spring that holds it there, so nothing leaves the picture:
+
+```json
+"fields": {
+  "radial_pulse":  { "strength": 0, "reach": 12, "gain": 900, "group": "all" },
+  "orbital_swirl": { "strength": { "keys": [ … ] }, "speed": 0.8, "group": "fasteners" },
+  "vertical_wave": { "strength": { "keys": [ … ] }, "amp": 5, "wavelength": 60, "speed": 6.75, "heading": 0 }
+}
+```
+
+`radial_pulse` pushes parts away from the middle of the exploded view (negative: toward it) and fades to nothing as a part gets `reach` from its place. `orbital_swirl` turns the places of its group about the drum's axis, `speed` radians a second at strength 1, and brings them back the short way when it stops. `vertical_wave` sends a sine wave through the places. Each `strength` is a track, so it can be keyed, oscillated, fed from a signal (`"mod": [ { "source": "hit_chart.kick", "amount": 1 } ]`: a lane of the chart reads as a curve too) or pulsed by `force_field_pulse`.
+
+`public/demo/mv_script_v2_infra.json` is a fifteen-second stress test (0:15 to 0:30 of the VOGUE sample) that plays all of this at once.
+
 ### Exporting it
 
 ```bash
@@ -177,7 +241,7 @@ node scripts/render_video.mjs --out boom.mp4 --audio song.mp4 --audio-data audio
 | `--gpu` | draw on this machine's GPU rather than the software rasteriser: several times faster, the same to the eye, not guaranteed bit-identical across machines |
 | `--out --fps --start-sec --duration-sec --width --height --scale --crf --signals` | as before |
 
-The export enters show mode, loads the show, seeks to 0 and then steps, so nothing of a hands-on session or a stored setup can reach it. `npm run verify:mv -- --audio-data audio_data.json [--audio song.mp3]` checks the whole layer against the build: determinism across repeated runs and backward seeks, bullet time, rearm, the framing at every density, and playback locked to the audio's clock.
+The export enters show mode, loads the show, seeks to 0 and then steps, so nothing of a hands-on session or a stored setup can reach it. `npm run verify:mv -- --audio-data audio_data.json [--audio song.mp3]` checks the whole layer against the build: determinism across repeated runs and backward seeks, bullet time, rearm, the framing at every density, and playback locked to the audio's clock. When the analysis has a hit chart it goes on to the v2 instruments: rules on each lane, the light rig's effect on the cells, part groups, emissives, the three force fields, lens and roll, invert, tear and tint, and the stress-test script frame by frame (`--only v2` runs just these, `--only base` just the rest).
 
 ## Layout
 
@@ -192,23 +256,26 @@ src/
     DriveAndHeat.js       motor, rotor, blower wheel + housing, exhaust, idler, gas valve, burner, funnel, pipe, harness
     LoadAndFasteners.js   four towels, one sock, 24 screws
     ExplodedLayout.js     exploded-view targets (landscape and portrait) and blast directions
+    Groups.js             named part groups (cabinet, drum, motor, blower, burner, fasteners, laundry, harness)
   physics/
-    PhysicsWorld.js       Rapier world, floor, one body + collider per part, fixed step; grab / pull / throw
+    PhysicsWorld.js       Rapier world, floor, one body + collider per part, fixed step; grab / pull / throw; group impulses
     Chassis.js            the kinematic machine frame: hop, rock, rattle, wander
     Constraints.js        fixed joints, hinge, latch, motorised axles, and the rules by which they break
-    BlastController.js    radial impulse, spin, damped springs to the exploded pose and back home
+    BlastController.js    radial impulse, spin, damped springs to the exploded pose and back home; force fields
   sequencer/
     SignalBus.js          channels, triggers, TimelineDriver (the show) and TrackDriver (pre-computed data)
     SandboxDriver.js      the hands-on driver: wear as a dial, blast / exploded view / reassembly as commands
-    MusicVideoDirector.js mv_script.json + audio_data.json -> channels, events, cycles, time scale, density, camera
+    MusicVideoDirector.js mv_script.json + audio_data.json -> channels, events, cycles, time scale, density, camera,
+                          lights, looks, emissives, fields
     CameraRig.js          keyframed camera, the free camera and its home view, framing maths, shake and sway hooks
   interact/
     Interaction.js        pointer, wheel and touch: orbit / pan / zoom, picking by ray cast, dragging parts, HUD buttons
   renderer/
-    AsciiShader.js        all GLSL: scene materials, overlay materials, compose / cell / blit passes
+    AsciiShader.js        all GLSL: scene materials, overlay materials, compose / cell / blit passes, post effects
+    LightRig.js           key, rim, core and strobe lights: the stock rig and how a state reaches the shaders
     AsciiRenderer.js      render targets and pass order
     GlyphAtlas.js         procedural glyph texture and glyph shape vectors
-    SceneGraph.js         parts -> scene objects, pose sync from physics (interpolated between steps), highlight
+    SceneGraph.js         parts -> scene objects, pose sync from physics (interpolated between steps), highlight, emissive
     Effects.js            sparks, smoke, fireball, shock ring, floor scorch, the tether to a held part
     HudOverlay.js         2D canvas: telemetry, fault log, timeline, callouts, tags, buttons, help
 scripts/
@@ -217,6 +284,7 @@ scripts/
   verify_mv.mjs           checks of the music-video layer
 public/demo/
   mv_script.json          a worked example of a director's script
+  mv_script_v2_infra.json a 15-second stress test of the v2 instruments
 ```
 
 ## How the physics is arranged
@@ -295,8 +363,11 @@ window.__dryer = {
   pick(clientX, clientY), grab(partName, pull), drag([x, y, z]), release(),
   loadShow({ audioData, track, script } | null), attachAudio(url | element | null), openFiles(files), director,
   setGridDensity(d | null), setHud('full' | 'clean' | 'off'), renderer,
+  groupParts(spec), impulse({ group, kind, amount, dir }), locate(partName), project([x, y, z]),
 }
 ```
+
+`getStats()` also reports what the director's instruments are doing on the frame last drawn: `look` (contrast, gamma, invert, tear, tint), `lights`, `emissive` (the lit parts, brightest first), `fields`, `jolts`, `spin`, and `camera.fov` / `camera.roll`.
 
 `advance(n)` steps the live simulation `n` frames in whichever mode it is in, which makes the hands-on mode scriptable; `command` takes the names behind the keys (`blast`, `explode`, `reassemble`, `drop`, `gravity`, `time`, `reset`, `frame`, `labels`, `show`, `pause`, `step`, `dens+`, `dens-`).
 

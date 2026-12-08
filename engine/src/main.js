@@ -23,12 +23,12 @@ import { MusicVideoDirector } from './sequencer/MusicVideoDirector.js';
 import { CameraRig } from './sequencer/CameraRig.js';
 import { AsciiRenderer } from './renderer/AsciiRenderer.js';
 import { buildGlyphAtlas, cellFont } from './renderer/GlyphAtlas.js';
-import { buildScene, syncScene } from './renderer/SceneGraph.js';
+import { buildScene, syncScene, setEmissive } from './renderer/SceneGraph.js';
+import { groupParts } from './parts/Groups.js';
 import { Effects } from './renderer/Effects.js';
 import { HudOverlay } from './renderer/HudOverlay.js';
 import { Interaction } from './interact/Interaction.js';
 
-const LIGHT = (() => { const l = [0.5, 0.72, 0.55], n = Math.hypot(...l); return l.map((x) => x / n); })();
 const params = new URLSearchParams(location.search);
 const MAX_PX = 1.6e7;             // canvas pixels beyond which the device pixel ratio is backed off
 const CELL_MIN = 3, CELL_MAX = 24; // width of a character in device pixels
@@ -70,7 +70,7 @@ async function boot() {
   const ascii = new AsciiRenderer(document.getElementById('gl'));
   const scene = buildScene(machine, ascii.shared);
   const fx = new Effects(scene, ascii.shared, machine);
-  const hud = new HudOverlay(document.getElementById('hud'));
+  const hudEl = document.getElementById('hud'), hud = new HudOverlay(hudEl);
   const camera = new THREE.PerspectiveCamera();
   const bus = new SignalBus(), rig = new CameraRig(), physics = new PhysicsWorld(R, machine), sandbox = new SandboxDriver();
   const coarse = matchMedia('(pointer: coarse)').matches;
@@ -85,13 +85,14 @@ async function boot() {
   bus.on('form', () => { if (physics.form()) fx.form(); });
   bus.on('drop', () => physics.dropAll());
   bus.on('rearm', () => { physics.rearm(); fx.rearm(); bus.faults.length = 0; });   // whole again mid-song, the log wiped
+  bus.on('group_impulse', (e) => physics.groupImpulse(e));                           // a named group of parts answers a hit
   let pulls = 0;
   physics.onDetach = (p, at) => { if (at) fx.sparkAt(at); bus.pushFault('U' + String(++pulls).padStart(2, '0') + ' PULLED OFF BY HAND: ' + (p.screw ? 'FASTENER' : p.sl || p.name.toUpperCase())); };
 
   // --- simulation: state after `frame` steps is the picture at t = frame / 60 ---
   let frame = 0, paused = false, grid = null, atlas = null, view = null, stepMs = 0, renderMs = 0, fps = 0;
   let cell = clamp(+params.get('cell') || 0, 0, CELL_MAX), timeScale = 1, labels = true, help = false, showDriver = bus.driver;
-  let director = null, audio = null, show = null, exact = false, glyphs = new Map(), density = null, hudMode = ['clean', 'off'].includes(params.get('hud')) ? params.get('hud') : 'full';   // the music video, when one is loaded
+  let director = null, audio = null, show = null, exact = false, glyphs = new Map(), density = null, shown = { look: null, lights: null, lit: [] }, hudMode = ['clean', 'off'].includes(params.get('hud')) ? params.get('hud') : 'full';   // the music video, when one is loaded
   const inPlay = () => bus.driver === sandbox;
   const directing = () => !!director && bus.driver === director;
   const endFrame = () => (directing() ? director.frames : Math.round(TL.T_END * FPS));
@@ -169,6 +170,11 @@ async function boot() {
   // glyph atlases by character width; the director's density track asks for many sizes, over and over
   function glyphsFor(px) { let a = glyphs.get(px); if (!a) glyphs.set(px, (a = buildGlyphAtlas(px, px * 2))); return a; }
 
+  // where a part is in the world right now (the middle of its mesh), for cameras and lights that ride on one
+  const WP = new THREE.Vector3();
+  function whereIs(name) { const p = machine.byName[name]; if (!p || !p.group) return null; WP.set(p.c[0], p.c[1], p.c[2]); p.group.localToWorld(WP); return [WP.x, WP.y, WP.z]; }
+  rig.locate = whereIs;
+
   function resize() {
     const W = Math.max(200, innerWidth), H = Math.max(150, innerHeight), small = Math.min(W, H) < 700;
     // Native device pixels wherever the display allows it: a canvas that is not a whole number of screen pixels
@@ -225,14 +231,25 @@ async function boot() {
   function render(alpha = 1) {
     const t0 = performance.now(), t = Math.max(0, (frame - 1 + alpha) / FPS), v = bus.values;
     syncScene(machine, alpha); scene.updateMatrixWorld(true);
-    const dir = directing() ? director : null, look = dir ? dir.look(t) : null;
+    const dir = directing() ? director : null, look = dir ? dir.look(t) : null, lights = dir ? dir.lights(t) : null;
     const pose = rig.update(t, frame, bus, dir ? dir.camera(t, rig, bus) : null, look ? look.shake : 0); rig.apply(camera, pose);
+    // the director's instruments: emissive parts, the core light's place and its glow on the picture
+    const lit = setEmissive(machine, dir ? (name) => dir.glowOf(name, t) : null), core = lights && lights.core.intensity > 0 ? lights.core : null;
+    let corePos = null, coreGlow = null;
+    if (core) {
+      const at = Array.isArray(core.at) ? core.at : whereIs(core.at) || [0, 19.5, 0], o = core.offset || [0, 0, 0];
+      corePos = [at[0] + o[0], at[1] + o[1], at[2] + o[2]];
+      const c = rig.project(corePos); if (c.z > 4 && core.glow > 0) coreGlow = [c.x, c.y, (pose.F3 * core.radius * 0.8) / c.z, Math.min(0.7, 0.4 * core.glow * core.intensity)];
+    }
+    shown = { look, lights, lit };
+    if (hudEl.dataset.inv !== (look && look.invert > 0.5 ? '1' : '')) { hudEl.dataset.inv = look && look.invert > 0.5 ? '1' : ''; hudEl.style.filter = hudEl.dataset.inv ? 'invert(1)' : ''; }   // the HUD goes black on white with the picture
     ascii.setDensity(density ?? (dir ? dir.density(t) : 1), glyphsFor);
     const h = physics.hold;
     fx.sync(t, alpha, h && h.stretch > 0.5 ? [h.anchor, h.target] : null);
     const fc = rig.project([0, 16, 0]);
     const fillK = (lerp(lerp(0.62, 0.46, sm(TL.T_BOOM, TL.T_BOOM + 2, t)), 0.3, sm(TL.T_TOUR, TL.T_TOUR + 2, t)) + 0.32 * sm(TL.T_RE + 0.5, TL.T_RE + 3.5, t)) * (1 - 0.2 * v.air);
-    ascii.render(scene, camera, { light: LIGHT, fadeA: pose.fadeA, fadeB: pose.fadeB, fillK: fillK + (look ? look.fill : 0), gain: 0.75 + 0.5 * v.brightness + (look ? look.gain : 0), flash: [fc.x, fc.y, fx.flash] });
+    ascii.render(scene, camera, { lights, corePos, coreGlow, fadeA: pose.fadeA, fadeB: pose.fadeB, fillK: fillK + (look ? look.fill : 0), gain: 0.75 + 0.5 * v.brightness + (look ? look.gain : 0), flash: [fc.x, fc.y, fx.flash],
+      tone: look ? [look.contrast, look.gamma, look.pivot] : null, fx: look ? { invert: look.invert, tear: look.tear, seed: frame, tint: look.tint, tintAmount: look.tintAmount } : null });
     const play = inPlay();
     hud.draw({ t, paused, bus, rig, physics, screwCount: machine.screwCount, run: play ? (sandbox.stage === 'run' ? runOf(sandbox.w) : 1) : undefined, ui: uiState(),
       clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { ...dir.act(t), minimal: dir.minimal, dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
@@ -252,7 +269,9 @@ async function boot() {
       lowestBody: Math.min(...physics.bodies.map((p) => p.body.translation().y)), digest: physics.digest(),
       signals: { ...bus.values }, stepMs, renderMs, fps,
       mode: play ? 'play' : 'show', stage: play ? sandbox.stage : null, wear: play ? sandbox.w : bus.values.stress, gravity: physics.gravity, timeScale, dpr: view.dpr, hudK: grid.k,
-      hold: physics.hold ? physics.hold.part.name : null, loose: physics.loose(), camera: rig.params(), cameraFree: !!rig.free };
+      hold: physics.hold ? physics.hold.part.name : null, loose: physics.loose(), camera: rig.params(), cameraFree: !!rig.free,
+      // what the director's instruments are doing on the frame that was last drawn
+      look: shown.look, lights: shown.lights, emissive: shown.lit, fields: bus.fields, jolts: physics.jolts.size, spin: [c.boostDrum, c.boostMotor] };
   }
   // the frame as plain text: picture cells, with the HUD on top where the two share a grid
   function text() {
@@ -381,6 +400,9 @@ async function boot() {
     // pose and velocity of one part's rigid body, by part name
     getBody(name) { const p = machine.byName[name]; if (!p || !p.body) return null; const x = p.body.translation(), v = p.body.linvel(); return { pos: [x.x, x.y, x.z], vel: [v.x, v.y, v.z], free: p.free, hand: p.hand, dynamic: p.body.isDynamic(), asleep: p.body.isSleeping() }; },
     bodyNames: () => physics.bodies.map((p) => p.name),
+    groupParts,                                                 // the part names a group spec stands for: 'fasteners', 'top', ['drum', 'motor'], 'all'
+    impulse(e) { return physics.groupImpulse(e); },              // a jolt / rattle / twist / spin on a group, by hand (see PhysicsWorld.groupImpulse)
+    locate: (name) => whereIs(name), project: (p) => rig.project(p),   // a part's place in the world, and a world point's place on the picture (samples: 3 across and 6 down per character)
     play() { paused = false; if (audio && directing()) return audio.play(); }, pause() { paused = true; if (audio) audio.pause(); },
     // --- the music video ---
     loadShow, attachAudio, openFiles,                           // see below; loadShow(null) goes back to the stock 50 seconds

@@ -1,9 +1,12 @@
 // Checks of the music-video layer against the production build, in headless Chromium:
 //
 //   node scripts/verify_mv.mjs --audio-data audio_data.json --script public/demo/mv_script.json [--audio song.mp3]
+//   options: --only base | v2   run only the checks that were there before v2, or only the v2 instruments
 //
 // It wants a script with at least one rearm and two blasts, some slow motion and a moving character density (the
-// demo script has all of them). Determinism and the density checks run on the software rasteriser; the audio-sync
+// demo script has all of them). When the analysis has a hit chart, the v2 instruments are checked too, with small
+// scripts of their own and with public/demo/mv_script_v2_infra.json: rules on the chart's lanes, the light rig,
+// part groups, emissives, force fields, lens and roll, invert / tear / tint. Determinism and the density checks run on the software rasteriser; the audio-sync
 // check, which needs real time, runs on the GPU and is skipped without --audio (a file this Chromium can decode:
 // mp3, wav, flac, ogg; Playwright's Chromium has no AAC).
 import fs from 'node:fs';
@@ -17,7 +20,7 @@ const fails = [];
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails.push(m); };
 const server = await serveDist(a.audio ? { '/__song': file(a.audio) } : {});
 
-{
+if (a.only !== 'v2') {
   const browser = await launch(), { page, errors } = await openPage(browser, server.url, 1280, 720, 1);
   const D = (fn, arg) => page.evaluate(fn, arg), F = (t) => Math.round(t * 60);
   const base = await D(() => { const d = window.__dryer; d.setMode('show'); return { digest: d.stepFrame(600).digest, T: { ...d.TL } }; });
@@ -109,8 +112,182 @@ const server = await serveDist(a.audio ? { '/__song': file(a.audio) } : {});
   await browser.close();
 }
 
+// --- v2: the hit chart, the light rig, part groups, emissives, force fields, the lens and the post effects ---
+// Small scripts written for the purpose, each compared with a twin that leaves one thing out. Everything is read
+// from stepFrame(i), so every comparison is also a statement about determinism.
+if (a.only === 'base') console.log('SKIP the v2 instrument checks (--only base)');
+else if (src.audioData && src.audioData.hit_chart) {
+  const browser = await launch(), { page, errors } = await openPage(browser, server.url, 1280, 720, 1);
+  const D = (fn, arg) => page.evaluate(fn, arg), chart = src.audioData.hit_chart, AD = src.audioData;
+  console.log('== v2 instruments: hit chart of ' + Object.entries(chart).map(([k, v]) => `${k} ${v.length}`).join(', '));
+  const quiet = { gain: false, bloom: false, fill: false, glitch: false, sway: false, shake: false, shimmer: false, sparks: false, faults: false };
+  const whole = (extra = {}) => ({ title: 'v2 check', duration: 24, phases: { T_RUN: 1 }, events: [], camera: [{ start: 0, to: 'hero' }], mods: quiet, lights: { core: false }, ...extra });
+  const apart = (extra = {}) => whole({ events: [{ at: 3, type: 'form' }], camera: [{ start: 0, to: 'exp' }], ...extra });
+  await D((audioData) => {
+    const d = window.__dryer, gl = document.getElementById('gl'), cv = document.createElement('canvas'), g2 = cv.getContext('2d', { willReadFrequently: true });
+    d.setMode('show');
+    window.__v2 = {
+      load(script) { const s = d.loadShow({ audioData, script }); d.setHud('off'); return s; },
+      // mean brightness (0..1) of the character cells, over the whole grid or a box of cells
+      lum(box) { const c = d.renderer.readCells(); let s = 0, n = 0; const x0 = box ? Math.max(0, box[0]) : 0, y0 = box ? Math.max(0, box[1]) : 0, x1 = box ? Math.min(c.cols, box[2]) : c.cols, y1 = box ? Math.min(c.rows, box[3]) : c.rows;
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { s += c.g[y * c.cols + x]; n++; } return n ? s / n / 255 : 0; },
+      cells() { const c = d.renderer.readCells(); return { cols: c.cols, rows: c.rows, g: Array.from(c.g) }; },
+      // the box of cells round a part: its place on the picture, r cells either way
+      box(name, rx = 6, ry = 3) { const p = d.project(d.locate(name)); return [Math.round(p.x / 3 - rx), Math.round(p.y / 6 - ry), Math.round(p.x / 3 + rx), Math.round(p.y / 6 + ry)]; },
+      pixels() { cv.width = gl.width; cv.height = gl.height; g2.drawImage(gl, 0, 0); return g2.getImageData(0, 0, cv.width, cv.height); },
+      hash() { const p = this.pixels().data; let h = 2166136261; for (let i = 0; i < p.length; i += 4) { h ^= p[i] + (p[i + 1] << 8) + (p[i + 2] << 16); h = Math.imul(h, 16777619); } return h >>> 0; },
+      bodies() { const o = {}; for (const n of d.bodyNames()) o[n] = d.getBody(n).pos; return o; },
+    };
+  }, AD);
+
+  // --- 1. rules triggered by the lanes of the hit chart
+  const trig = { min_vel: 0.3, every: 2, offset: 1, cooldown: 0.05 }, range = [2, 22];
+  const want = (lane) => { const kept = []; let last = -Infinity; for (const h of chart[lane]) if (h.vel >= trig.min_vel && h.t >= range[0] && h.t <= range[1] && h.t - last >= trig.cooldown - 1e-9) { kept.push(h); last = h.t; } return kept.filter((_, i) => (((i - trig.offset) % trig.every) + trig.every) % trig.every === 0); };
+  const lanes = Object.keys(chart), kinds = ['light_pulse', 'highlight_group', 'group_impulse', 'force_field_pulse', 'camera_cut', 'camera_roll_kick', 'invert_flash', 'glitch_pulse', 'fov_kick'];
+  const s1 = await D((script) => { const s = window.__v2.load(script), dir = window.__dryer.director; return { rules: s.rules, pulses: s.pulses, events: s.events, cuts: s.cameraCuts, warnings: s.warnings, strobe: Array.from(dir.lt.strobe.subarray(0, 24 * 60)) }; },
+    whole({ rules: [...lanes.map((lane) => ({ range, trigger: { source: 'hit_chart.' + lane, ...trig }, action: { type: 'light_pulse', light: lane === 'kick' ? 'strobe' : 'rim', amount: 1, hold: 0, decay: 0.05, sensitivity: 0 } })),
+      ...kinds.map((type) => ({ range, trigger: { source: 'hit_chart.kick', min_vel: 0.3, cooldown: 0.05 }, action: { type, group: 'fasteners', pool: 'macro', light: 'ambient' } }))] }));
+  const exp = lanes.map(want), got = s1.rules.slice(0, lanes.length);
+  ok(lanes.length === 6 && got.every((r, i) => r.fired === exp[i].length && (r.fired === 0 || Math.abs(r.first - exp[i][0].t) < 2e-3)),
+    `a rule on "hit_chart.<lane>" with min_vel ${trig.min_vel}, every ${trig.every}, offset ${trig.offset}, cooldown ${trig.cooldown} fires on exactly the hits the chart holds: ` + lanes.map((l, i) => `${l} ${got[i].fired}/${exp[i].length}`).join(', '));
+  const kickFrames = new Set(exp[0].map((h) => Math.round(h.t * 60))), lit = s1.strobe.map((x, i) => (x > 0.999 ? i : -1)).filter((i) => i >= 0);
+  ok(lit.length === kickFrames.size && lit.every((i) => kickFrames.has(i)), `each hit lands on the frame it falls in: the strobe is at full strength on ${lit.length} frames, the ${kickFrames.size} frames round(t * 60) of the kicks (first ${exp[0][0].t} s -> frame ${lit[0]})`);
+  const every = s1.rules.slice(lanes.length), allKick = chart.kick.filter((h) => h.vel >= 0.3 && h.t >= range[0] && h.t <= range[1]).length;
+  ok(every.length === kinds.length && every.every((r) => r.fired === allKick) && s1.events.group_impulse === allKick && s1.cuts === allKick, `one lane drives every kind of action: ${kinds.join(', ')} each fired ${allKick}x on the kicks`);
+
+  // --- 2. the light rig
+  const rig = await D(({ mk, f }) => { const v = window.__v2, d = window.__dryer, out = {};
+    const shot = (name, lights, tracks) => { v.load({ ...mk, lights: { core: false, ...lights }, tracks: tracks || {} }); d.stepFrame(f); const c = d.renderer.readCells(); let l = 0, r = 0, n = 0, dark = 0, top = 0; const b = v.box('drum', 30, 16), mid = Math.round((b[0] + b[2]) / 2);
+      for (let y = b[1]; y < b[3]; y++) for (let x = b[0]; x < b[2]; x++) { const g = c.g[y * c.cols + x]; if (x < mid) l += g; else r += g; }
+      let face = 0, faces = 0; for (const g of c.g) { if (g > 0) { n++; if (g < 90) dark++; if (g > 200) top++; if (g < 170) { face += g; faces++; } } }
+      out[name] = { face: face / Math.max(1, faces) / 255, faces, lum: v.lum(), left: l, right: r, drum: v.lum(v.box('drum', 12, 6)), lit: n, dark, top, text: d.text().join('\n'), hash: v.hash() }; };
+    shot('stock', {}); shot('none', undefined); shot('dim', { key: { intensity: 0.35 } }); shot('hot', { key: { intensity: 1.8 } });
+    shot('fromLeft', { key: { azimuth: -1.9, elevation: 0.5 } }); shot('fromRight', { key: { azimuth: 0.6, elevation: 0.5 } });
+    shot('rim', { rim: { intensity: 1.6 } }); shot('core', { core: { at: 'drum', intensity: 3, bass: 0, vocals: 0, radius: 16 } });
+    shot('strobe', { strobe: { intensity: 1.5 } }); shot('contrast', {}, { contrast: 2 }); shot('gamma', {}, { gamma: 1.8 });
+    v.load({ ...mk, lights: { core: false, key: { orbit: 2 } } }); const o1 = (d.stepFrame(f), d.getStats().lights.key.azimuth), t1 = d.text().join('\n'), o2 = (d.stepFrame(f + 60), d.getStats().lights.key.azimuth), t2 = d.text().join('\n'); d.stepFrame(f); const t3 = d.text().join('\n');
+    out.orbit = { turned: o2 - o1, changed: t1 !== t2, same: t1 === t3 };
+    return out; }, { mk: whole(), f: 300 });
+  ok(rig.stock.hash === rig.none.hash, 'the stock rig is the engine\'s own single light: a script with no "lights" draws the frame the unlit director drew, pixel for pixel');
+  ok(rig.dim.lum < rig.stock.lum * 0.97 && rig.hot.lum > rig.stock.lum * 1.04 && rig.dim.drum < rig.stock.drum * 0.9 && rig.hot.drum > rig.stock.drum * 1.08,
+    `the key light's intensity drives the luminance of the cells: round the door ${rig.dim.drum.toFixed(3)} at x0.35, ${rig.stock.drum.toFixed(3)} at x1, ${rig.hot.drum.toFixed(3)} at x1.8 (the whole frame, outlines and all: ${rig.dim.lum.toFixed(3)}, ${rig.stock.lum.toFixed(3)}, ${rig.hot.lum.toFixed(3)}; faces only ${rig.dim.face.toFixed(3)}, ${rig.stock.face.toFixed(3)}, ${rig.hot.face.toFixed(3)})`);
+  const bal = (s) => s.left / (s.left + s.right);
+  ok(bal(rig.fromLeft) > bal(rig.fromRight) + 0.03 && rig.fromLeft.text !== rig.fromRight.text, `its azimuth moves the shading across the machine: the left half of the cabinet holds ${(bal(rig.fromLeft) * 100).toFixed(0)}% of the light lit from the left, ${(bal(rig.fromRight) * 100).toFixed(0)}% lit from the right`);
+  ok(Math.abs(rig.orbit.turned - 2) < 1e-3 && rig.orbit.changed && rig.orbit.same, `and it orbits: 2 rad/s turns it ${rig.orbit.turned.toFixed(3)} rad in a second, the characters change with it, and the same frame is the same picture again`);
+  ok(rig.rim.lum > rig.stock.lum * 1.03 && rig.core.drum > rig.stock.drum * 1.25 && rig.strobe.lum > rig.stock.lum * 1.3,
+    `rim, core and strobe each add their light: the whole frame x${(rig.rim.lum / rig.stock.lum).toFixed(2)} under the rim, the cells round the drum x${(rig.core.drum / rig.stock.drum).toFixed(2)} under the core light inside it, the whole frame x${(rig.strobe.lum / rig.stock.lum).toFixed(2)} under the strobe`);
+  ok(rig.contrast.dark < rig.stock.dark * 0.6 && rig.contrast.top >= rig.stock.top && rig.contrast.lit > rig.stock.lit * 0.25 && rig.gamma.lum < rig.stock.lum * 0.9,
+    `contrast crushes the darks and keeps the highlights (dim cells ${rig.stock.dark} -> ${rig.contrast.dark}, bright cells ${rig.stock.top} -> ${rig.contrast.top}, ${rig.contrast.lit} cells still drawn), gamma bends the middle (luminance x${(rig.gamma.lum / rig.stock.lum).toFixed(2)} at 1.8)`);
+
+  // --- 3. named part groups: a jolt, a rattle and a spin burst reach their group and nothing else
+  const beat = AD.grid.beats.find((t) => t > 6), bf = Math.round(beat * 60);
+  const grp = await D(({ mk, rules, bf }) => { const v = window.__v2, d = window.__dryer;
+    const run = (script) => { v.load(script); const out = []; for (let f = bf - 1; f <= bf + 26; f++) { const s = d.stepFrame(f); out.push({ top: d.getBody('top').pos[1], screw: d.getBody('screw7').pos, motor: d.getBody('motor').pos, rpm: s.drumRpm, joints: s.jointsAlive, jolts: s.jolts, popped: s.screwsPopped }); } return out; };
+    return { off: run(mk), on: run({ ...mk, rules: [rules[0]] }), spun: run({ ...mk, rules: [rules[1]] }), names: d.groupParts('fasteners').length + ',' + d.groupParts(['burner', 'top']).join(' ') }; },
+    { mk: whole(), bf, rules: [{ range: [beat - 0.01, beat + 0.01], trigger: { source: 'grid.beats' }, action: { type: 'group_impulse', group: 'top', kind: 'jolt', dir: 'up', amount: 2 } },
+      { range: [beat - 0.01, beat + 0.01], trigger: { source: 'grid.beats' }, action: { type: 'group_impulse', group: 'drum', kind: 'spin', amount: 8 } }] });
+  const rise = grp.on.map((s, i) => s.top - grp.off[i].top), peak = Math.max(...rise), drift = Math.max(...grp.on.map((s, i) => Math.hypot(...s.motor.map((x, k) => x - grp.off[i].motor[k])))), rpm = Math.max(...grp.spun.map((s, i) => s.rpm - grp.off[i].rpm));
+  ok(grp.names === '24,burner valve funnel pipe top' && peak > 1.2 && peak < 2.8 && Math.abs(rise[0]) < 1e-6 && Math.abs(rise[rise.length - 1]) < 0.25 && drift < 1e-6 && grp.on.every((s) => s.joints === 39 && s.popped === grp.off[0].popped),
+    `group_impulse moves the group it names and only that: a 2-inch jolt lifts the top plate ${peak.toFixed(2)} in on the beat and lets it back (${rise[rise.length - 1].toFixed(2)} in after 0.45 s), the motor does not move (${drift.toExponential(1)}), all 39 joints hold`);
+  ok(rpm > 25, `and a spin burst on the drum group reaches its axle motor: +${rpm.toFixed(0)} rpm on the beat`);
+
+  // --- 4. per-part emissive: a highlight lights the part, a chase steps round the fasteners
+  const hats = chart.hihat.filter((h) => h.t > 5 && h.t < 22).slice(0, 5), em = await D(({ mk, bf, beat, hats }) => { const v = window.__v2, d = window.__dryer;
+    v.load(mk); d.stepFrame(bf); const box = v.box('top', 14, 3), off = { lum: v.lum(box), em: d.getStats().emissive };
+    v.load({ ...mk, rules: [{ range: [beat - 0.01, beat + 0.01], trigger: { source: 'grid.beats' }, action: { type: 'highlight_part', part: 'top', hold: 0.05, decay: 0.2 } },
+      { range: [hats[0].t - 0.01, hats[4].t + 0.01], trigger: { source: 'hit_chart.hihat' }, action: { type: 'highlight_group', group: 'fasteners', chase: true, hold: 0.02, decay: 0.05 } }] });
+    d.stepFrame(bf); const on = { lum: v.lum(box), em: d.getStats().emissive }; const later = d.stepFrame(bf + 30).emissive.filter((e) => e[0] === 'top');
+    const steps = hats.map((h) => { const e = d.stepFrame(Math.round(h.t * 60)).emissive.filter((x) => x[0].startsWith('screw')); return e.length ? e[0][0] : null; });
+    return { off, on, later, steps }; }, { mk: whole(), bf, beat, hats });
+  ok(em.off.em.length === 0 && em.on.em.some((e) => e[0] === 'top' && e[1] > 0.95) && em.on.lum > em.off.lum * 1.4 && em.later.length === 0,
+    `highlight_part lights one part and lets it go: the cells over the top plate go from ${em.off.lum.toFixed(3)} to ${em.on.lum.toFixed(3)} on the beat, and it is dark again half a second later`);
+  ok(em.steps.join() === 'screw0,screw1,screw2,screw3,screw4', `a chase steps round the fasteners, one per hi-hat: ${em.steps.join(', ')}`);
+
+  // --- 5. force fields on the exploded view
+  const ff = await D(({ mk }) => { const v = window.__v2, d = window.__dryer, key = (a, b, s = 1) => ({ keys: [{ t: a - 0.3, v: 0 }, { t: a, v: s }, { t: b, v: s }, { t: b + 0.3, v: 0 }] });
+      const at = (script, frames) => { v.load(script); return frames.map((f) => { const s = d.stepFrame(f); return { b: v.bodies(), mode: s.blastMode, fields: !!s.fields }; }); };
+      const F = [690, 840, 1320];
+      return { none: at(mk, F), radial: at({ ...mk, fields: { radial_pulse: { strength: key(10, 12), reach: 12 } } }, F), inward: at({ ...mk, fields: { radial_pulse: { strength: key(10, 12, -1), reach: 12 } } }, F),
+        swirl: at({ ...mk, fields: { orbital_swirl: { strength: key(10, 14), speed: 0.5, group: 'fasteners' } } }, F), wave: at({ ...mk, fields: { vertical_wave: { strength: key(10, 14), amp: 5, wavelength: 60, speed: 6 } } }, F), fasteners: d.groupParts('fasteners') }; }, { mk: apart() });
+  {
+    const names = Object.keys(ff.none[0].b), big = names.filter((n) => !n.startsWith('screw')), cen = [0, 1, 2].map((k) => big.reduce((s, n) => s + ff.none[0].b[n][k], 0) / big.length);
+    const out = (set, i) => names.reduce((s, n) => s + Math.hypot(...set[i].b[n].map((x, k) => x - cen[k])) - Math.hypot(...ff.none[i].b[n].map((x, k) => x - cen[k])), 0) / names.length;
+    const far = (set, i, list = names) => Math.max(...list.map((n) => Math.hypot(...set[i].b[n].map((x, k) => x - ff.none[i].b[n][k]))));
+    const worst = (set, i) => names.map((n) => [n, Math.hypot(...set[i].b[n].map((x, k) => x - ff.none[i].b[n][k]))]).sort((a, b) => b[1] - a[1]).slice(0, 4).map((x) => x[0] + ' ' + x[1].toFixed(2)).join(', ');
+    if (a.debug) console.log('   after radial:', worst(ff.radial, 2), '| after wave:', worst(ff.wave, 2), '| after swirl:', worst(ff.swirl, 2));
+    const air = names.filter((n) => ff.none[2].b[n][1] > 2.5);   // a screw lying on the floor stays where friction leaves it
+    const inView = (set) => set.every((s) => names.every((n) => s.b[n].every(Number.isFinite) && s.b[n][1] > -0.6 && Math.hypot(s.b[n][0], s.b[n][2]) < 160));
+    ok(ff.radial[0].mode === 'explode' && ff.radial[0].fields && out(ff.radial, 0) > 1.5 && out(ff.inward, 0) < -1.5 && far(ff.radial, 0) < 16 && far(ff.radial, 2, air) < 0.6 && inView(ff.radial) && inView(ff.inward),
+      `radial_pulse pushes the floating parts out and back: on average ${out(ff.radial, 0).toFixed(1)} units further from the middle while it plays (${out(ff.inward, 0).toFixed(1)} with the sign turned), none more than ${far(ff.radial, 0).toFixed(1)} from its place (reach 12), all that hang in the air back within ${far(ff.radial, 2, air).toFixed(2)} once it stops`);
+    const others = names.filter((n) => !ff.fasteners.includes(n));
+    ok(far(ff.swirl, 1, ff.fasteners) > 6 && far(ff.swirl, 1, others) < 0.5 && far(ff.swirl, 2) < 1.5 && inView(ff.swirl),
+      `orbital_swirl carries the fasteners round the drum's axis and leaves the rest alone: a screw is up to ${far(ff.swirl, 1, ff.fasteners).toFixed(1)} units along its orbit after 4 s, no other part has moved more than ${far(ff.swirl, 1, others).toFixed(2)}, and the screws are home (${far(ff.swirl, 2).toFixed(2)}) after it lets go`);
+    const dy = names.map((n) => ff.wave[1].b[n][1] - ff.none[1].b[n][1]), side = Math.max(...names.map((n) => Math.hypot(ff.wave[1].b[n][0] - ff.none[1].b[n][0], ff.wave[1].b[n][2] - ff.none[1].b[n][2])));
+    ok(Math.max(...dy) > 2 && Math.min(...dy) < -2 && side < 1 && far(ff.wave, 2, air) < 0.6 && inView(ff.wave),
+      `vertical_wave sends a wave through the suspended parts: at one moment they stand from ${Math.min(...dy).toFixed(1)} to +${Math.max(...dy).toFixed(1)} units off their places, up and down only (${side.toFixed(2)} sideways)`);
+  }
+
+  // --- 6. the lens: field of view, dolly zoom, roll
+  const lens = await D(({ mk }) => { const v = window.__v2, d = window.__dryer, f = 300;
+    const span = () => { const a = d.project(d.locate('sideL')), b = d.project(d.locate('sideR')); return { w: Math.hypot(b.x - a.x, b.y - a.y), ang: Math.atan2(b.y - a.y, b.x - a.x) }; };
+    const shot = (tracks) => { v.load({ ...mk, tracks }); const s = d.stepFrame(f); return { cam: s.camera, ...span(), text: d.text().join('\n') }; };
+    const out = { plain: shot({}), wide: shot({ fov: 1.6 }), dolly: shot({ fov: { keys: [{ t: 0, v: 1.6 }], dolly: 1 } }), roll: shot({ roll: 0.3 }) };
+    // the picture itself is rolled, not only the rig's own projection: the part under a projected point is still that part
+    const r = document.getElementById('gl').getBoundingClientRect(), st = d.getStats(), p = d.project(d.locate('top')); out.pick = d.pick(r.left + (p.x / (st.cols * 3)) * r.width, r.top + (p.y / (st.rows * 6)) * r.height);
+    return out; }, { mk: whole() });
+  ok(Math.abs(lens.wide.cam.fov - 1.6) < 1e-6 && Math.abs(lens.wide.w / lens.plain.w - 1 / 1.6) < 0.02 && Math.abs(lens.wide.cam.D - lens.plain.cam.D) < 1e-6 && lens.wide.text !== lens.plain.text,
+    `the fov track changes the lens, not the camera's place: at x1.6 the cabinet is ${(lens.wide.w / lens.plain.w).toFixed(3)} as wide on the picture (1/1.6 = 0.625)`);
+  ok(Math.abs(lens.dolly.w / lens.plain.w - 1) < 0.03 && Math.abs(lens.dolly.cam.D / lens.plain.cam.D - 1 / 1.6) < 0.01 && lens.dolly.text !== lens.plain.text,
+    `with "dolly": 1 it is a dolly zoom: the camera moves in to ${(lens.dolly.cam.D / lens.plain.cam.D).toFixed(3)} of the distance and the cabinet keeps its size (x${(lens.dolly.w / lens.plain.w).toFixed(3)}) while the perspective opens`);
+  ok(Math.abs(lens.roll.cam.roll - 0.3) < 1e-6 && Math.abs(Math.abs(lens.roll.ang - lens.plain.ang) - 0.3) < 0.01 && Math.abs(lens.roll.w / lens.plain.w - 1) < 0.01 && lens.pick === 'top',
+    `the roll track tilts the picture: 0.3 rad turns the line between the cabinet's sides by ${Math.abs(lens.roll.ang - lens.plain.ang).toFixed(3)} rad, and the part drawn under a projected point is still that part (${lens.pick})`);
+  const sn = chart.snare.filter((h) => h.vel >= 0.5 && h.t > 9.5 && h.t < 22).slice(0, 2);
+  const kick = await D(({ mk, sn }) => { const v = window.__v2, d = window.__dryer;
+    v.load({ ...mk, rules: [{ range: [sn[0].t - 0.01, sn[1].t + 0.01], trigger: { source: 'hit_chart.snare', min_vel: 0.5 }, action: { type: 'camera_roll_kick', angle: 0.1, attack: 0, decay: 0.3 } },
+      { range: [sn[0].t - 0.01, sn[1].t + 0.01], trigger: { source: 'hit_chart.snare', min_vel: 0.5 }, action: { type: 'fov_kick', amount: 1.4, attack: 0, decay: 0.3, sensitivity: 0 } }] });
+    return sn.map((h) => { const f = Math.round(h.t * 60), a = d.stepFrame(f - 1).camera, b = d.stepFrame(f).camera, c = d.stepFrame(f + 24).camera; return { before: [a.roll, a.fov], on: [b.roll, b.fov], after: [c.roll, c.fov] }; }); }, { mk: whole(), sn });
+  ok(kick.length === 2 && kick[0].on[0] > 0.05 && kick[1].on[0] < -0.05 && kick.every((k) => k.before[0] === 0 && Math.abs(k.before[1] - 1) < 1e-6 && Math.abs(k.on[1] - 1.4) < 1e-4 && Math.abs(k.after[0]) < 1e-3 && Math.abs(k.after[1] - 1) < 1e-3),
+    `camera_roll_kick and fov_kick land on the snare's frame and die away: roll ${kick.map((k) => k.on[0].toFixed(3)).join(' then ')} rad (alternating), lens x${kick[0].on[1].toFixed(2)}, both neutral the frame before and 0.4 s after`);
+
+  // --- 7. post effects: invert flash, tear, tint
+  const bar = AD.grid.downbeats.find((t) => t > 6), xf = Math.round(bar * 60);
+  const post = await D(({ mk, bar, xf }) => { const v = window.__v2, d = window.__dryer, mean = (im) => { let s = 0; for (let i = 0; i < im.data.length; i += 4) s += im.data[i]; return s / (im.data.length / 4) / 255; };
+    const grey = (im) => { for (let i = 0; i < im.data.length; i += 4) if (im.data[i] !== im.data[i + 1] || im.data[i] !== im.data[i + 2]) return false; return true; };
+    v.load(mk); d.stepFrame(xf); const ref = v.pixels(), refText = d.text().join('\n'), cell = d.getStats().cell;
+    const at = [bar - 0.01, bar + 0.01];
+    v.load({ ...mk, rules: [{ range: at, trigger: { source: 'grid.downbeats' }, action: { type: 'invert_flash', frames: 2 } }] });
+    const inv = [xf - 1, xf, xf + 1, xf + 2].map((f) => { d.stepFrame(f); const im = v.pixels(); return { mean: mean(im), grey: grey(im), flag: d.getStats().look.invert }; });
+    d.stepFrame(xf); const im = v.pixels(); let exact = true; for (let i = 0; i < im.data.length; i += 4) if (im.data[i] !== 255 - ref.data[i]) { exact = false; break; }
+    v.load({ ...mk, rules: [{ range: at, trigger: { source: 'grid.downbeats' }, action: { type: 'glitch_pulse', amount: 1, hold: 0.05 } }] });
+    d.stepFrame(xf); const g = v.pixels(), W = g.width, H = g.height, ch = cell[1], cw = cell[0], rows = Math.floor(H / ch); let torn = 0, shifted = 0, still = 0; const shifts = new Set();
+    // each row of characters is either untouched or the same row a whole number of characters to the side
+    for (let r = 0; r < rows; r++) { const y0 = r * ch; let same = true; for (let y = y0; y < y0 + ch && same; y++) for (let x = 0; x < W; x++) if (g.data[(y * W + x) * 4] !== ref.data[(y * W + x) * 4]) { same = false; break; }
+      if (same) { still++; continue; } torn++;
+      for (let k = -40; k <= 40; k++) { if (!k) continue; const dx = k * cw; let okk = true; for (let y = y0; y < y0 + ch && okk; y++) for (let x = Math.max(0, dx); x < Math.min(W, W + dx); x++) if (g.data[(y * W + x) * 4] !== ref.data[(y * W + x - dx) * 4]) { okk = false; break; } if (okk) { shifted++; shifts.add(k); break; } } }
+    const tear = { torn, shifted, still, rows, shifts: [...shifts].sort((a, b) => a - b), text: d.text().join('\n') === refText, strength: d.getStats().look.tear, after: (d.stepFrame(xf + 30), v.hash()) }; v.load(mk); d.stepFrame(xf + 30); tear.clean = v.hash();
+    v.load({ ...mk, tracks: { tintAmount: 1 }, tint: 'amber' }); d.stepFrame(xf); const t = v.pixels(); let r = 0, gg = 0, b = 0, n = 0; for (let i = 0; i < t.data.length; i += 4) if (t.data[i] > 60) { r += t.data[i]; gg += t.data[i + 1]; b += t.data[i + 2]; n++; }
+    return { inv, exact, tear, tint: { r: r / n, g: gg / n, b: b / n, lit: n }, mono: grey(ref) }; }, { mk: whole(), bar, xf });
+  ok(post.inv[0].flag === 0 && post.inv[1].flag === 1 && post.inv[2].flag === 1 && post.inv[3].flag === 0 && post.inv[1].mean > 0.8 && post.inv[0].mean < 0.2 && post.inv[3].mean < 0.2 && post.exact && post.inv.every((x) => x.grey),
+    `invert_flash turns the picture black on white for exactly the frames asked for: mean level ${post.inv.map((x) => x.mean.toFixed(2)).join(' / ')} on the frames before, on, on, after; the inverted frame is the plain one with every pixel inverted`);
+  ok(post.tear.torn >= 3 && post.tear.shifted === post.tear.torn && post.tear.still > post.tear.rows * 0.3 && post.tear.text && post.tear.strength > 0.9 && post.tear.after === post.tear.clean,
+    `glitch_pulse tears rows of characters sideways and nothing else: ${post.tear.torn} of ${post.tear.rows} rows displaced, each by a whole number of characters (${post.tear.shifts.join(', ')}), the characters themselves untouched, and the picture clean again once it has passed`);
+  ok(post.mono && post.tint.lit > 1000 && post.tint.r > post.tint.g * 1.2 && post.tint.g > post.tint.b * 1.5, `monochrome unless asked: R = G = B on every pixel without a tint; with tintAmount 1 and "amber" the lit pixels average ${post.tint.r.toFixed(0)} / ${post.tint.g.toFixed(0)} / ${post.tint.b.toFixed(0)}`);
+
+  // --- 8. all of it together, in the stress-test script: the same frame is the same frame
+  const infra = json('public/demo/mv_script_v2_infra.json');
+  const det = await D((script) => { const v = window.__v2, d = window.__dryer, s = v.load(script), pts = [920, 1009, 1100, 1290, 1390, 1500, 1700];
+    const snap = (f) => { const st = d.stepFrame(f); return [st.digest, d.text().join('\n'), JSON.stringify(st.camera), JSON.stringify(st.look), JSON.stringify(st.lights), JSON.stringify(st.emissive), JSON.stringify(st.fields), v.hash()].join('|'); };
+    const first = pts.map(snap); d.seek(0); const again = pts.map(snap), back = pts.slice().reverse().map(snap).reverse();
+    const info = pts.map((f) => { const st = d.stepFrame(f); return { f, lit: st.emissive.length, roll: st.camera.roll, fov: st.camera.fov, fields: !!st.fields, invert: st.look.invert }; });
+    return { again: first.every((x, i) => x === again[i]), back: first.every((x, i) => x === back[i]), info, warnings: s.warnings, pulses: s.pulses, impulses: s.events.group_impulse, cuts: s.cameraCuts }; }, infra);
+  ok(det.warnings.length === 0 && Object.keys(det.pulses).length >= 7 && det.impulses > 20 && det.cuts > 5, `the stress-test script compiles clean and plays every instrument: ${Object.entries(det.pulses).map(([k, n]) => `${k} x${n}`).join(', ')}, group_impulse x${det.impulses}, ${det.cuts} macro cuts`);
+  ok(det.again && det.back, `and stepFrame(i) is deterministic through all of it (bodies, characters, camera with lens and roll, lights, emissives, fields and the pixels on the canvas): frames ${det.info.map((x) => x.f).join(', ')}, from the top twice and by seeking backward`);
+  ok(errors.length === 0, 'no console errors or shader warnings from the v2 instruments ' + JSON.stringify(errors.slice(0, 3)));
+  await browser.close();
+} else console.log('SKIP the v2 instrument checks (this audio_data.json has no hit_chart; encode it again with dryer-audio-encoder 2.1)');
+
 // --- live playback locked to the audio's clock (real time, so on the GPU) ---
-if (a.audio) {
+if (a.audio && a.only !== 'v2') {
   const browser = await launch({ gpu: true, args: ['--autoplay-policy=no-user-gesture-required'] }), { page, errors } = await openPage(browser, server.url, 1280, 720, 1);
   const D = (fn, arg) => page.evaluate(fn, arg);
   await D((s) => { const d = window.__dryer; d.setMode('show'); d.loadShow(s); d.attachAudio('/__song'); }, src);

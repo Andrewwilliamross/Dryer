@@ -37,6 +37,7 @@ No song to hand? `python -m audio_encoder.testsignal --out demo_track.wav` write
 | `--pitch NAME` | `auto` | `auto` (= `pyin`), `pyin`, `yin`, `autocorr` |
 | `--device NAME` | `auto` | `auto`, `cpu`, `mps`, `cuda` for the neural models |
 | `--max-events N` | 40 per minute | ceiling on `novelty_events` |
+| `--max-hits-per-minute N` | none | ceiling on `hit_chart`, all six lanes together; the weakest hits go first |
 | `--tags N` | `8` | ceiling on `tag_curves` |
 | `--engine-track FILE` | none | also write the track in the form `SignalBus.loadTrack()` takes |
 | `--no-cache`, `--offline`, `--pretty`, `-v`, `-q` | | cache off, no downloads, indented JSON, stage timings, silence |
@@ -52,11 +53,29 @@ The exit code is 0 on success, 1 for a bad input (unreadable or protected audio,
 | `grid` | `bpm`, `beats`, `downbeats` (a subset of `beats`) |
 | `sections` | `[{start, end, label, energy}]`, contiguous from 0 to the end; labels are `intro`, `verse`, `build_up`, `drop`, `breakdown`, `outro` |
 | `novelty_events` | `[{t, intensity, label, confidence, band}]`, in time order |
+| `hit_chart` | `{kick, snare, hihat, bass_note, vocal_chop, perc_stab}`, each `[{t, vel, dur}]` in time order: every hit, uncapped (see below) |
 | `tag_curves` | `{category: [...]}`, the categories found in this track, most active first |
 | `curves` | `{name: [...]}` |
 | `suggested_3d_bindings` | which signal is meant to drive which role in the 3D rig |
 
 Every array in `curves` and `tag_curves` has exactly `num_frames = ceil(duration * fps)` values. Frame `i` describes the audio in `[i / fps, (i + 1) / fps)`, so the value at time `t` is `array[floor(t * fps)]`. Values are 0..1, rounded to three decimals, except `f0_hz` and `f0_hz_raw`, which are in Hertz and 0 where there is no pitch.
+
+### The hit chart
+
+`novelty_events` keeps the moments that stand out, 40 a minute, which suits a fault log and not choreography: a repeated kick, a run of hi-hats or a chopped vocal is exactly what it drops. `hit_chart` keeps every hit, in six lanes, like a note chart:
+
+| lane | what is in it |
+| --- | --- |
+| `kick` | the low band of the drum stem. A kick is timed by its beater click when it has one (the low band's own attack lags the stroke by some 20 ms) |
+| `snare` | the mid band of the drum stem, without kick clicks and without the bodies of hi-hats |
+| `hihat` | the high band of the drum stem, without kick clicks and without the sizzle of a snare struck at the same moment |
+| `bass_note` | note onsets and sub punches of the bass stem |
+| `vocal_chop` | onsets of the vocal stem: chops, hard syllables, phrase entrances |
+| `perc_stab` | sharp hits that are not drums: the percussive part of the `other` stem and hard attacks of the stem as a whole (synth stabs), less whatever is only a drum bleeding through |
+
+Each hit is `{ "t", "vel", "dur" }`. `t` comes from the onset detector's 2.5 ms envelope, interpolated to where the attack is halfway up, and is written to the millisecond; it is not snapped to the frame rate. `vel` is the size of the attack against the strong hits of its own lane, compressed (power 0.6), from 0.05 to 1. `dur` is how long the hit sustains: until its envelope has fallen back to 30 % of its rise, or the next hit of the lane.
+
+One drum is heard in several bands, so the three drum lanes are separated stroke by stroke, by what tells the strokes apart in the track at hand: the balance of the snare and hat bands splits snares from hats, and how long the snare band rings splits a kick's click (about 20 ms) from a snare or clap layered on it. A split only counts when the two groups are clearly apart. `meta.hit_chart` reports the count per lane, the rate, what was reassigned (`suppressed`), and `beats_on_chart`, the share of the grid's beats within 35 ms of a kick or snare of the chart; `meta.beat_grid.beats_on_hits` is the grid's own count of beats that sit on a drum hit. The command prints both.
 
 ### Curves
 
