@@ -186,7 +186,8 @@ async function boot() {
     const want = !cell && +params.get('cols');
     const cwPx = clamp(want ? Math.round((W * dpr) / want) : cell || (small || dpr < 1.5 ? cw0 : Math.max(4, Math.round(cw0 * 0.6))), CELL_MIN, 40), chPx = cwPx * 2;
     // a HUD cell is k picture cells on a side; on a phone it is at least 2, so the buttons can be hit with a finger
-    const k = Math.max(coarse && small ? 2 : 1, Math.round(cw0 / cwPx + 0.15));
+    // (a script may ask for a larger HUD, "hud": { "scale": 2 }, so its labels can be read in a video)
+    const k = Math.max(coarse && small ? 2 : 1, Math.round(cw0 / cwPx + 0.15), director && director.hudScale > 1 ? director.hudScale : 1);
     const cols = Math.floor((W * dpr) / cwPx / k) * k, rows = Math.floor((H * dpr) / chPx / k) * k;
     grid = { cols, rows, PW: cols * 3, PH: rows * 6, topRows: 3 * k, botRows: 3 * k, k };
     view = { dpr, cwPx, chPx, k };
@@ -228,6 +229,13 @@ async function boot() {
       status: physics.bodies.length + ' BODIES  ' + physics.constraints.alive() + ' JOINTS  ' + physics.loose() + ' LOOSE' + (h ? '  HOLDING ' + (h.part.sl || 'PART') : '') };
   }
 
+  // the name tag for a part, where it is on the picture now (HUD cells), or null when it is out of frame
+  function tagFor(name) {
+    const p = name && machine.byName[name], w = p && whereIs(name); if (!w) return null;
+    const c = rig.project(w), x = Math.round(c.x / 3 / grid.k), y = Math.round(c.y / 6 / grid.k), hc = grid.cols / grid.k, hr = grid.rows / grid.k;
+    return c.z > 1 && x > 1 && y > 3 && x < hc - 2 && y < hr - 3 ? { x, y, text: title(p) } : null;
+  }
+
   // alpha: how far the picture is between the last two steps (1 = exactly the state after the last step)
   function render(alpha = 1) {
     const t0 = performance.now(), t = Math.max(0, (frame - 1 + alpha) / FPS), v = bus.values;
@@ -254,7 +262,7 @@ async function boot() {
       tone: look ? [look.contrast, look.gamma, look.pivot] : null, fx: look ? { invert: look.invert, tear: look.tear, seed: frame, tint: look.tint, tintAmount: look.tintAmount } : null });
     const play = inPlay();
     hud.draw({ t, paused, bus, rig, physics, screwCount: machine.screwCount, run: play ? (sandbox.stage === 'run' ? runOf(sandbox.w) : 1) : undefined, ui: uiState(),
-      only: dir && dir.hudOnly ? 'labels' : null, callouts: dir ? dir.callouts(t) : null, clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { ...dir.act(t), minimal: dir.minimal, dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
+      only: dir && dir.hudOnly ? 'labels' : null, callouts: dir ? dir.callouts(t) : null, tag: dir ? tagFor(dir.tagAt(t)) : null, clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { ...dir.act(t), minimal: dir.minimal, dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
     renderMs = renderMs * 0.9 + (performance.now() - t0) * 0.1;
   }
 

@@ -133,7 +133,7 @@ export class CameraRig {
     const names = (Array.isArray(spec) ? spec : [spec]).map(partAlias), pts = [];
     for (const n of names) {
       const p = this.machine && this.machine.byName[n]; if (!p || p.follow) continue;
-      const live = !still && p.body, t = live ? p.body.translation() : null, r = live ? p.body.rotation() : null, q = r ? [r.x, r.y, r.z, r.w] : null, h = p.homePos || p.home;
+      const live = !still && p.body && p.free, t = live ? p.body.translation() : null, r = live ? p.body.rotation() : null, q = r ? [r.x, r.y, r.z, r.w] : null, h = p.homePos || p.home;
       for (const c of corners(p.lo, p.hi)) { const v = q ? quatRotate(q, c) : c; pts.push(t ? [t.x + v[0], t.y + v[1], t.z + v[2]] : [h[0] + v[0], h[1] + v[1], h[2] + v[2]]); }
     }
     return { pts, spheres: [] };

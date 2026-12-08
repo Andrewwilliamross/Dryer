@@ -68,7 +68,7 @@ Any part may be left out. The analysis alone plays its own single lifecycle on i
 
 ### mv_script.json
 
-`public/demo/mv_script.json` is a worked example, and a whole one: the 188-second final cut v3, written by `scripts/gen_final_cut_v3.py` (tune the cut there and run it again). Every act hangs on a named marker and the rules' ranges are written in markers too, so a moment is retimed by moving one line. Every shot frames a subject or rides on a part, so the same script fits a 16:9 picture and a 9:16 one. It runs the machine through five cycles: a first blast from a three-quarter view that loses its detail slowly while the camera rises over it, a blast at a tenth of the speed stepped on the eighth notes, two held and chained explosions, exploded views played by force fields with the camera travelling from part to part, fast reassemblies, a labelled diagram, and a hit-chart rule for every lane in every state. `node scripts/cut_sheet.mjs --audio-data … --script … --out cut_sheet_v3.md` writes its cut sheet: every shot with its state, camera, framing in both pictures, time scale, gravity and density.
+`public/demo/mv_script.json` is a worked example, and a whole one: the 188-second final cut v5, written by `scripts/gen_final_cut_v5.py` (tune the cut there and run it again). Every act hangs on a named marker and the rules' ranges are written in markers too, so a moment is retimed by moving one line. Every shot frames a subject or rides on a part, so the same script fits a 16:9 picture and a 9:16 one. It runs the machine through five cycles: a first blast from a three-quarter view that loses its detail slowly while the camera rises over it, a blast at a tenth of the speed stepped on the eighth notes, two held and chained explosions, exploded views played by force fields with the camera travelling from part to part, fast reassemblies, a labelled diagram, and a hit-chart rule for every lane in every state. `node scripts/cut_sheet.mjs --audio-data … --script … --out cut_sheet_v5.md` writes its cut sheet: every shot with its state, camera, framing in both pictures, time scale, gravity and density.
 
 ```json
 {
@@ -258,6 +258,8 @@ A zoom or a lens kick that would push a framed subject out of the picture is hel
 
 **Chained explosions, held.** A `blast` may carry `"contain": { "radius": 46, "centre": [0, 30, 0], "drag": 1.5 }`: a soft wall the debris cannot leave and air thick enough that it slows and hangs, so with gravity low or off the cloud stays where the camera can hold it. A `shock` (an event, or a rule's action on a lane of the hit chart) is a further explosion in a machine that is already apart: `{ "type": "shock", "power": 1, "origin": [x, y, z] }` pushes every loose part away from the origin (the middle of the cloud unless given) on top of what it was doing, with a smaller fireball and a burst of sparks. Nothing is reset: not the spring, not the spins.
 
+**Labels and colour.** A cue that tracks a part may carry `"label": true`: the part's name is drawn beside it once the camera is nearly there (in a labels-only HUD too). `"hud": { "scale": 2 }` doubles the HUD's cell, so callouts can be read in a 720p video. `tint_flash` is a rule action: `{ "type": "tint_flash", "colors": ["cyan", "red", "amber"], "amount": 0.85, "hold": 0.22 }` puts the picture in one colour for a moment, taking the colours in turn, one per firing.
+
 **Density ramps.** `"asciiDensity": { "interp": "log", "keys": [...] }` moves between keys by ratio, so the grid halves and halves again at an even pace (a straight line from fine to coarse crawls at first and snaps at the end). The renderer no longer steps in brightness on the way: a character between two whole-pixel sizes is drawn from the glyphs of both, in proportion, and the brightness match counts light per unit of canvas rather than per cell. The summary's `densityRate` is the fastest the density changes anywhere in the script, in octaves a second.
 
 ### Exporting it
@@ -320,7 +322,7 @@ scripts/
   verify_mv.mjs           checks of the music-video layer
   checks_v3.mjs           the v3 checks verify_mv runs: framing in 16:9 and 9:16, tracking, floor, stepped time, shocks, density, the framing audit
   cut_sheet.mjs           a cut sheet of a show: acts, blasts, gravity, time scale, labels, and every shot with its camera and framing
-  gen_final_cut_v3.py     writes public/demo/mv_script.json, the final cut v3
+  gen_final_cut_v5.py     writes public/demo/mv_script.json, the final cut v5
 public/demo/
   mv_script.json          a worked example of a director's script
   mv_script_v2_infra.json a 15-second stress test of the v2 instruments

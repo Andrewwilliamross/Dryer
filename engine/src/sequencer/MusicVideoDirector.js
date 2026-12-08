@@ -36,14 +36,15 @@ import { MARGIN, partAlias } from './CameraRig.js';
 const FAR = 1e6, LAB = 5.4, IDLE_BASS = 0.08;
 const BUS_ACTIONS = ['blast', 'shock', 'form', 'drop', 'reassemble', 'rearm', 'spark', 'screw', 'latch', 'sock', 'fault', 'group_impulse'];
 // compiled into per-frame envelopes rather than fired: what they do is a function of the frame number alone
-const FX_ACTIONS = ['light_pulse', 'highlight_group', 'highlight_part', 'force_field_pulse', 'camera_roll_kick', 'invert_flash', 'glitch_pulse', 'fov_kick'];
+const FX_ACTIONS = ['tint_flash', 'light_pulse', 'highlight_group', 'highlight_part', 'force_field_pulse', 'camera_roll_kick', 'invert_flash', 'glitch_pulse', 'fov_kick'];
 const ACTIONS = [...BUS_ACTIONS, 'camera_cut', 'camera_orbit_kick', 'time_scale_dip', 'density_pulse', 'gravity_pulse', ...FX_ACTIONS];
 const LANES = ['kick', 'snare', 'hihat', 'bass_note', 'vocal_chop', 'perc_stab'];
 const FIELDS = ['radial_pulse', 'orbital_swirl', 'vertical_wave'];
 const LIGHTS = ['strobe', 'key', 'rim', 'core', 'ambient', 'azimuth', 'elevation'];
 // the keyframed looks: name -> [neutral, least, most]
 const LOOKS = { contrast: [1, 0.2, 4], gamma: [1, 0.3, 3], fov: [1, 0.3, 3], roll: [0, -6.3, 6.3], tintAmount: [0, 0, 1], invert: [0, 0, 1], glitch: [0, 0, 1], fade: [1, 0, 1] };
-const TINTS = { amber: [1, 0.72, 0.22], red: [1, 0.3, 0.2], cyan: [0.55, 0.95, 1], blue: [0.5, 0.7, 1], green: [0.55, 1, 0.6], white: [1, 1, 1] };
+const TINTS = { amber: [1, 0.72, 0.22], red: [1, 0.3, 0.2], cyan: [0.55, 0.95, 1], blue: [0.5, 0.7, 1], green: [0.55, 1, 0.6], white: [1, 1, 1],
+  magenta: [1, 0.25, 0.9], lime: [0.65, 1, 0.2], aqua: [0.2, 0.9, 1], yellow: [1, 0.95, 0.25], violet: [0.6, 0.35, 1] };
 // pools of shots for camera_cut: { "pool": "macro" } takes them in turn, one per firing
 const POOLS = { macro: ['macro_motor', 'macro_blower', 'macro_burner', 'macro_sock', 'macro_screws'], closeups: ['closeup_drum', 'closeup_door', 'closeup_panel'],
   angles: ['hero', 'low_angle', 'side', 'rear', 'top_down'] };
@@ -192,6 +193,7 @@ export class MusicVideoDirector {
     // "hud": { "mode": "labels_only" } draws nothing but part callouts, and those only inside the windows it lists:
     // "labels": [ { "range": [a, b], "parts": [names], "fade": 0.5 } ] (parts left out: every callout)
     this.hudOnly = !!S.hud && S.hud.mode === 'labels_only';
+    this.hudScale = S.hud && S.hud.scale > 1 ? Math.min(4, Math.round(S.hud.scale)) : 1;   // HUD cells this many picture cells on a side
     if (S.hud && !['full', 'labels_only', undefined].includes(S.hud.mode)) W('hud.mode is "full" or "labels_only"');
     this.labelWindows = ((S.hud && S.hud.labels) || []).map((w, i) => {
       const r = Array.isArray(w) ? w : w.range, where = `hud.labels[${i}]`; if (!Array.isArray(r)) throw new Error(`${where}: a label window needs a range, [from, to]`);
@@ -261,7 +263,7 @@ export class MusicVideoDirector {
       const where = `camera[${i}]`, start = this.time(c.start ?? c.at ?? 0, where + '.start'), end = c.end === undefined || c.cut ? start : this.time(c.end, where + '.end');
       if (end < start) throw new Error(`${where}: it ends (${end.toFixed(2)} s) before it starts (${start.toFixed(2)} s)`);
       if (c.to === undefined) throw new Error(`${where}: a camera cue needs a "to" (a preset name, a pose, or "auto")`);
-      return { start, end, from: c.from, to: c.to, orbit: +c.orbitSpeed || 0, ease: ease(c.ease), where, portrait: c.portrait, landscape: c.landscape, subject: c.subject, crop: !!c.crop, note: c.note };
+      return { start, end, from: c.from, to: c.to, orbit: +c.orbitSpeed || 0, ease: ease(c.ease), where, portrait: c.portrait, landscape: c.landscape, subject: c.subject, crop: !!c.crop, note: c.note, label: !!c.label };
     }).sort((a, b) => a.start - b.start);
     const next = (t) => { const c = this.cues.find((x) => x.start > t + 1e-9); return c ? c.start : this.duration + 1; };
     this.cuts = cuts.sort((a, b) => a.t - b.t).map((c, i, all) => {
@@ -375,7 +377,7 @@ export class MusicVideoDirector {
     const glow = (name) => { let a = this.glow.get(name); if (!a) this.glow.set(name, (a = new Float32Array(N))); return a; };
 
     // --- the rules' pulses, in time order
-    const count = this.fxCount = {}; let swept = false;
+    const count = this.fxCount = {}; let swept = false; this.tintOver = null;
     for (const p of fx.sort((a, b) => a.t - b.t)) {
       count[p.type] = (count[p.type] || 0) + 1;
       const k = touch(p), flip = p.alternate && (p.index || 0) % 2 ? -1 : 1;
@@ -402,11 +404,16 @@ export class MusicVideoDirector {
       } else if (p.type === 'glitch_pulse') {
         const a = clamp((p.amount ?? 0.7) * k, 0, 1);
         this.pulse(p.t, p.attack ?? 0, p.hold ?? 0.034, p.decay ?? 0.1, (i, e) => { L.glitch[i] = Math.max(L.glitch[i], a * e); });
+      } else if (p.type === 'tint_flash') {
+        // the picture in one colour for a moment: "color", or "colors" taken in turn, one per firing
+        const list = Array.isArray(p.colors) && p.colors.length ? p.colors : [p.color ?? 'amber'], col = this.color(list[(p.index || 0) % list.length], p.where), a = clamp(p.amount ?? 0.8, 0, 1), O = this.tintOver || (this.tintOver = new Float32Array(N * 4));
+        this.pulse(p.t, 0, p.hold ?? 0.1, p.decay ?? 0, (i, e) => { O[i * 4] = col[0]; O[i * 4 + 1] = col[1]; O[i * 4 + 2] = col[2]; O[i * 4 + 3] = Math.max(e * a, 1e-4); });
       } else if (p.type === 'fov_kick') {
         const a = lerp(1, p.amount ?? 1.25, k), dz = clamp(+p.dolly || 0, 0, 1); if (!(a > 0)) throw new Error(`${p.where}: fov_kick: amount is a factor above 0 (1.3 is 30% wider)`);
         this.pulse(p.t, p.attack ?? 0.02, p.hold ?? 0, p.decay ?? 0.3, (i, e) => { const f = Math.pow(a, e); L.fov[i] *= f; if (dz) dolly[i] *= Math.pow(1 / f, dz); });
       }
     }
+    if (this.tintOver) for (let i = 0; i < N; i++) L.tintAmount[i] = Math.max(L.tintAmount[i], this.tintOver[i * 4 + 3]);
     for (const k in LOOKS) for (let i = 0; i < N; i++) L[k][i] = clamp(L[k][i], LOOKS[k][1], LOOKS[k][2]);
     for (const k of ['key', 'rim', 'core', 'strobe']) for (let i = 0; i < N; i++) T[k][i] = clamp(T[k][i], 0, 8);
     for (let i = 0; i < N; i++) T.ambient[i] = clamp(T.ambient[i], 0, 1);
@@ -682,6 +689,7 @@ export class MusicVideoDirector {
       contrast: this.at(f.contrast, t), gamma: this.at(f.gamma, t), pivot: this.pivot, invert: this.at(f.invert, t), tear: this.at(f.glitch, t), tint: this.tintAt(t), tintAmount: this.at(f.tintAmount, t), fade: this.at(f.fade, t) };
   }
   tintAt(t) {
+    if (this.tintOver) { const i = clamp(Math.floor(t * FPS + 1e-6), 0, this.frames - 1) * 4; if (this.tintOver[i + 3] > 0) return [this.tintOver[i], this.tintOver[i + 1], this.tintOver[i + 2]]; }
     const K = this.tints; let j = 0; while (j < K.length - 1 && t >= K[j + 1].t) j++;
     const a = K[j], b = K[j + 1]; if (!b || t <= a.t) return a.c;
     const u = clamp((t - a.t) / Math.max(1e-9, b.t - a.t), 0, 1); return [0, 1, 2].map((i) => lerp(a.c[i], b.c[i], u));
@@ -726,6 +734,7 @@ export class MusicVideoDirector {
     if (spec.follow !== undefined) { if (spec.follow !== null && !groupParts(spec.follow)) throw new Error(`camera: follow: "${spec.follow}" is not a part`); p.follow = spec.follow; p.frame = p.track = null; }
     for (const k of ['fov', 'roll', 'slab']) if (spec[k] !== undefined) { p[k] = num(spec[k], p[k] ?? (k === 'fov' ? 1 : 0)); if (!Number.isFinite(p[k])) throw new Error(`camera: ${JSON.stringify(spec)} does not give a finite ${k}`); }
     for (const k of ['yaw', 'pitch', 'k']) if (spec[k] !== undefined) p[k] = num(spec[k], p[k]);
+    if ((spec.frame !== undefined || spec.trackPart !== undefined) && spec.slab === undefined) p.slab = 0;   // a cut-away belongs to the shot that asked for it
     if (spec.margin !== undefined) p.margin = clamp(+spec.margin, 0, 0.4);
     if (spec.frame !== undefined) {
       const f = spec.frame, named = typeof f === 'string' || Array.isArray(f);
@@ -822,6 +831,8 @@ export class MusicVideoDirector {
     p.D = clamp(p.D, 12, 3000);
     return p;
   }
+  // the part whose name a labelled shot shows ("label": true on a cue that tracks a part), once the camera is nearly there
+  tagAt(t) { const i = this.cueAt(t); if (i < 0 || !this.poses) return null; const c = this.cues[i], to = this.poses[i].to; return c.label && to && to.track && (c.end <= c.start || t >= c.start + 0.6 * (c.end - c.start)) ? to.track : null; }
   // What the shot at time t is of, for an audit of the framing: { name, kind, sub } with sub a subject for the rig, exact
   // and live. A cue's own "subject" wins; then what its pose frames or tracks; then the whole dryer, part by part.
   // On a move between a detail and a wide shot the detail is the subject until the move is over.
