@@ -15,7 +15,7 @@
 //   grip     0..1                                   how firmly the spring holds while fields play (a soft spring lags a beat)
 //
 // `parts` is a group spec (see parts/Groups.js) or nothing for every part.
-import { sm, lerp, clamp, TAU, quatRotate, quatErrorVec } from '../core/math.js';
+import { sm, lerp, clamp, hash, sh, TAU, quatRotate, quatErrorVec } from '../core/math.js';
 import { DIM } from '../parts/MeshFactory.js';
 
 const held = (p, keep) => !!keep && (p === keep || p.axleTo === keep.name);   // what is in the operator's hand stays there
@@ -24,7 +24,7 @@ export class BlastController {
   constructor(R, bodies, freeBody, resolve = null) {
     this.R = R; this.bodies = bodies; this.freeBody = freeBody; this.mode = 'idle'; this.age = 0;
     this.resolve = resolve; this.sets = new Map();   // group spec -> Set of parts
-    this.theta = 0; this.clock = 0; this.springAt = 0;                  // how far the swirl has turned, and the wave's own time
+    this.theta = 0; this.clock = 0; this.springAt = 0; this.contain = null;                  // how far the swirl has turned, and the wave's own time
     this.centre = [0, 22, 0];                        // of the exploded view: where radial pushes point from
   }
   members(spec) {
@@ -77,6 +77,35 @@ export class BlastController {
     }
     this.mode = 'explode'; this.age = 0;
     this.springAt = opts && opts.free ? Infinity : opts && opts.springDelay > 0 ? +opts.springDelay : 0;
+    this.setContain(opts && opts.contain);
+  }
+  // A held explosion: a soft wall, a sphere of `radius` round `centre`, that the debris of a blast cannot leave, and air
+  // thick enough (`drag`, per second) that what the blast throws slows and hangs. A part that reaches the wall is eased
+  // back without a bounce, so with gravity low or off the cloud stays where the camera can hold it.
+  // contain: a radius, or { radius, centre: [x, y, z], drag }; nothing takes the wall away.
+  setContain(c) {
+    if (!c) { this.contain = null; return; }
+    const o = typeof c === 'number' ? { radius: c } : c;
+    this.contain = { r: Math.max(8, +o.radius || 60), c: Array.isArray(o.centre) ? o.centre.slice(0, 3) : [0, 34, 0], drag: Math.max(0, o.drag ?? 1.2) };
+  }
+  // A further explosion in a machine that is already apart: every loose part is pushed away from `origin` (the middle
+  // of the cloud unless given), on top of whatever it was doing, harder the nearer it is. Nothing is reset: not the
+  // spring, not the spins, not the age. power: 1 is about a third of the first blast. Returns the origin.
+  shock({ power = 0.5, origin = null, reach = 90, spin = 0.5, contain } = {}, keep = null) {
+    if (this.mode !== 'explode') return null;
+    if (contain !== undefined) this.setContain(contain);
+    let o = Array.isArray(origin) ? origin : null;
+    if (!o) { o = [0, 0, 0]; let n = 0; for (const p of this.bodies) if (!p.screw) { const t = p.body.translation(); o[0] += t.x; o[1] += t.y; o[2] += t.z; n++; } o = o.map((x) => x / Math.max(1, n)); }
+    for (const p of this.bodies) {
+      if (held(p, keep) || p.hand) continue;
+      const b = p.body, t = b.translation(), v = b.linvel(); let d = [t.x - o[0], t.y - o[1], t.z - o[2]], dl = Math.hypot(d[0], d[1], d[2]);
+      if (dl < 2) { d = p.v0; dl = Math.hypot(d[0], d[1], d[2]) || 1; }   // at the heart of it: the way the first blast threw it
+      const k = (power * (p.screw ? 34 : 24) * (0.7 + 0.6 * hash(p.seed + 21)) * clamp(1 - dl / (reach * 1.6), 0.25, 1)) / dl;
+      b.setLinvel({ x: v.x + d[0] * k, y: v.y + d[1] * k, z: v.z + d[2] * k }, true);
+      if (!p.spin && !p.axleTo && spin) { const w = b.angvel(), a = power * spin * 2.5; b.setAngvel({ x: w.x + sh(p.seed + 22) * a, y: w.y + sh(p.seed + 23) * a, z: w.z + sh(p.seed + 24) * a }, true); }
+      b.wakeUp();
+    }
+    return o;
   }
   // how far the exploded view's spring has taken hold, 0..1 (1 while reassembling or whole)
   engaged() { return this.mode === 'explode' ? sm(0.35, 2.2, this.age - (this.springAt || 0)) : 1; }
@@ -94,7 +123,7 @@ export class BlastController {
 
   reassemble() {
     for (const p of this.bodies) { p.hand = p.solid = false; p.body.setGravityScale(0, true); p.body.setLinearDamping(0); p.body.setAngularDamping(0.05); this.freeBody(p, false); }
-    this.mode = 'reassemble'; this.age = 0;
+    this.mode = 'reassemble'; this.age = 0; this.contain = null;
   }
 
   update(dt, chassis, fields = null) {
@@ -116,6 +145,7 @@ export class BlastController {
       this.waveSet = F && F.wave ? this.members(F.wave.parts) : null;
     }
     const FX = live ? F || {} : null, rad = F && F.radial && F.radial.s ? F.radial : null, radSet = rad ? this.members(rad.parts) : null, grip = F ? clamp(F.grip ?? 0, 0, 1) : 0;
+    const wall = explode ? this.contain : null;
     for (const p of this.bodies) {
       if (p.hand) continue;
       const b = p.body;
@@ -126,6 +156,15 @@ export class BlastController {
       // linear spring-damper, applied as a velocity change
       const x = b.translation(), v = b.linvel(), k = g * dt;
       let px = 0, py = 0, pz = 0;
+      if (wall && g < 1) {
+        // a held explosion: thick air everywhere, and past the wall a critically damped pull back in
+        const c = wall.c, d = [x.x - c[0], x.y - c[1], x.z - c[2]], dl = Math.hypot(d[0], d[1], d[2]), over = dl - wall.r * 0.8, q = -wall.drag * (1 - g) * dt;
+        px += v.x * q; py += v.y * q; pz += v.z * q;
+        if (over > 0 && dl > 1e-3) {
+          const n = [d[0] / dl, d[1] / dl, d[2] / dl], vo = v.x * n[0] + v.y * n[1] + v.z * n[2], a = -(22 * Math.min(over, wall.r) + 9.4 * vo) * (1 - g) * dt;
+          px += n[0] * a; py += n[1] * a; pz += n[2] * a;
+        }
+      }
       if (rad && (!radSet || radSet.has(p))) {
         // straight away from the middle of the exploded view; nothing once the part is `reach` out of its place
         const c = this.centre, d = [p.tg[0] - c[0], p.tg[1] - c[1], p.tg[2] - c[2]], dl = Math.hypot(d[0], d[1], d[2]);

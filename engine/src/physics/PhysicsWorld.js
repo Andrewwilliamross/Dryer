@@ -129,6 +129,8 @@ export class PhysicsWorld {
     this.blast.trigger(this.chassis, this.hold && this.hold.part, opts);
     return true;
   }
+  // a further explosion while the machine is apart (see BlastController.shock); false while it is whole or going home
+  shock(opts) { return this.blast.mode === 'explode' ? this.blast.shock(opts || {}, this.hold && this.hold.part) : null; }
   // the exploded view without the blast; true when this took the machine apart, false when it only called strays back
   form() {
     if (this.blast.mode === 'reassemble') return false;

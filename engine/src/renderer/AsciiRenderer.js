@@ -33,7 +33,7 @@ export class AsciiRenderer {
     this.balance = 1;      // how fast an outline's share of a coarse cell falls with the density (see the cell pass)
     this.match = true;     // match each off-stock frame's brightness to the stock grid's (see render)
     this.matched = 1;      // the factor the last frame was scaled by
-    this.uBlit = { tCell: { value: null }, tAtlas: { value: null }, uCell: { value: new THREE.Vector2() }, uGrid: { value: new THREE.Vector2() }, uLattice: { value: new THREE.Vector4() }, uMatch: { value: 1 },
+    this.uBlit = { tCell: { value: null }, tAtlas: { value: null }, tAtlasB: { value: null }, uCell: { value: new THREE.Vector2() }, uCellB: { value: new THREE.Vector2(1, 1) }, uMix: { value: 0 }, uGrid: { value: new THREE.Vector2() }, uLattice: { value: new THREE.Vector4() }, uMatch: { value: 1 },
       uFx: { value: new THREE.Vector4(0, 0, 0, 0) }, uTint: { value: new THREE.Vector3(1, 1, 1) } };
     this.mCompose = composeMaterial(this.uCompose); this.mBlit = blitMaterial(this.uBlit); this.mBlitFx = blitMaterial(this.uBlit, true); this.mCell = null;
     this.targets = []; this.proj = new THREE.Matrix4(); this.widen = new THREE.Matrix4();
@@ -66,7 +66,10 @@ export class AsciiRenderer {
     const g = this.grid, a0 = this.atlas, cw = Math.min(CELL_PX_MAX, Math.max(CELL_PX_MIN, this.W / this.capCols, a0.cwPx / (d > 0 ? d : 1)));
     if (!glyphs || Math.abs(cw - a0.cwPx) < 1e-6) return (this.view = { cols: g.cols, rows: g.rows, cw: a0.cwPx, ch: a0.chPx, sx: 1, sy: 1, density: 1, stock: true, atlas: a0 });
     const ch = cw * 2, cols = Math.min(this.capCols, 2 * Math.ceil(this.W / cw / 2 - 1e-9)), rows = Math.min(this.capRows, 2 * Math.ceil(this.H / ch / 2 - 1e-9));
-    return (this.view = { cols, rows, cw, ch, sx: (cols * cw) / this.W, sy: (rows * ch) / this.H, density: a0.cwPx / cw, stock: false, atlas: glyphs(Math.max(CELL_PX_MIN, Math.round(cw))) });
+    // the glyphs the characters are chosen with are the nearest whole-pixel size's; they are drawn from the sizes either
+    // side of the true one, blended (see the blit pass), so nothing steps as the grid is scaled
+    const lo = Math.max(CELL_PX_MIN, Math.floor(cw + 1e-6)), mix = cw - lo > 1e-3 ? Math.min(1, cw - lo) : 0;
+    return (this.view = { cols, rows, cw, ch, sx: (cols * cw) / this.W, sy: (rows * ch) / this.H, density: a0.cwPx / cw, stock: false, atlas: glyphs(Math.max(CELL_PX_MIN, Math.round(cw))), lo: glyphs(lo), hi: mix > 0 ? glyphs(lo + 1) : null, mix });
   }
 
   fullscreen(material, target) { this.quad.material = material; this.gl.setRenderTarget(target); this.gl.render(this.quadScene, this.quadCam); }
@@ -88,7 +91,8 @@ export class AsciiRenderer {
       if (got > 1e-5 && want > 1e-5) match = Math.min(2.5, Math.max(0.4, want / got));
     } else this.cells(scene, camera, frame, v);
     this.matched = match;
-    const b = this.uBlit; b.tAtlas.value = at.texture; b.uCell.value.set(at.cwPx, at.chPx); b.uGrid.value.set(v.cols, v.rows); b.uMatch.value = match;
+    const b = this.uBlit, la = v.lo || at, hb = v.hi || la; b.tAtlas.value = la.texture; b.uCell.value.set(la.cwPx, la.chPx); b.uGrid.value.set(v.cols, v.rows); b.uMatch.value = match;
+    b.tAtlasB.value = hb.texture; b.uCellB.value.set(hb.cwPx, hb.chPx); b.uMix.value = v.hi ? v.mix : 0;
     b.uLattice.value.set((this.W - v.cols * v.cw) / 2, (this.H - v.rows * v.ch) / 2, v.stock ? 0 : v.cw, v.ch);
     // post effects. A tear throws a row up to 7% of the picture's width sideways, whatever the density.
     const fx = frame.fx, tint = fx && fx.tintAmount > 0 && fx.tint ? fx.tint : null;
@@ -99,10 +103,13 @@ export class AsciiRenderer {
 
   // the light a view's cells put on the canvas, as a share of full white: each cell's brightness times its glyph's ink
   light(v) {
-    const n = v.cols * v.rows, b = this.cellBuf, ink = v.atlas.ink; let s = 0;
+    const n = v.cols * v.rows, b = this.cellBuf, ia = (v.lo || v.atlas).ink, ib = v.hi ? v.hi.ink : null, m = v.mix || 0; let s = 0;
     this.gl.readRenderTargetPixels(this.cellRT, 0, 0, v.cols, v.rows, b);
-    for (let i = 0; i < n * 4; i += 4) s += ink[b[i]] * b[i + 1];
-    return s / (255 * n);
+    if (ib) for (let i = 0; i < n * 4; i += 4) s += (ia[b[i]] + (ib[b[i]] - ia[b[i]]) * m) * b[i + 1];
+    else for (let i = 0; i < n * 4; i += 4) s += ia[b[i]] * b[i + 1];
+    // per unit of canvas, not per cell: the last cells of a row or a column hang over the edge, by an amount that steps
+    // each time the grid gains or loses a pair of them
+    return (s * v.cw * v.ch) / (255 * this.W * this.H);
   }
 
   // passes 1 to 4 for one view: the scene, the overlays, the composed picture, and one texel per character cell

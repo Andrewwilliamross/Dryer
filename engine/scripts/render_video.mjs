@@ -17,6 +17,8 @@
 //   --audio FILE         anything ffmpeg reads; the output gets its audio from --start-sec for --duration-sec
 //   --around-boom SEC    a SEC-second window centred on a blast: the climax, or --boom N for the Nth blast of the show
 //                        (0 = first). --start-sec / --duration-sec are then not needed
+//   --aspect W:H         the picture's shape, 16:9 or 9:16 (or give --width and --height); the script's framed and tracked
+//                        shots fit themselves to it, and its cues may carry "portrait" / "landscape" overrides
 //   --hud full|clean|off the HUD as on the page, without the transport line and keys (the default for a show), or none
 //   --gpu                draw on this machine's GPU instead of the software rasteriser: several times faster, the same
 //                        to the eye, not guaranteed bit-identical across machines
@@ -27,7 +29,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { serveDist, launch, openPage, args, ROOT } from './lib.mjs';
 
-const a = args({ out: 'preview.mp4', fps: 60, startSec: 0, width: 1280, height: 720, scale: 1, crf: 16 });
+const a = args({ out: 'preview.mp4', fps: 60, startSec: 0, scale: 1, crf: 16 });
+// the picture's shape: --width and --height, or --aspect 16:9 | 9:16 | W:H with either side (720 on the short side if neither)
+{ const m = a.aspect ? /^(\d+(?:\.\d+)?)[:x/](\d+(?:\.\d+)?)$/.exec(String(a.aspect)) : null; if (a.aspect && !m) throw new Error('--aspect: expected W:H, such as 16:9 or 9:16');
+  const r = m ? +m[1] / +m[2] : 16 / 9, even = (x) => 2 * Math.round(x / 2);
+  if (a.width === undefined && a.height === undefined) { if (r >= 1) { a.height = 720; a.width = even(720 * r); } else { a.width = 720; a.height = even(720 / r); } }
+  else if (a.width === undefined) a.width = even(+a.height * r); else if (a.height === undefined) a.height = even(+a.width / r);
+  else if (m && Math.abs(+a.width / +a.height - r) > 0.02) console.warn(`--aspect ${a.aspect} does not match ${a.width}x${a.height}; the size wins`); }
 const fps = +a.fps, simFps = 60, out = path.resolve(ROOT, String(a.out));
 const file = (p) => path.resolve(ROOT, String(p)), json = (p) => JSON.parse(fs.readFileSync(file(p), 'utf8'));
 const src = { audioData: a.audioData ? json(a.audioData) : undefined, track: a.track ? json(a.track) : undefined, script: a.script ? json(a.script) : undefined };

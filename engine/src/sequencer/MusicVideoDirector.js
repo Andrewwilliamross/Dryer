@@ -31,9 +31,10 @@ import { clamp, lerp, sm, hash, TAU } from '../core/math.js';
 import { CHANNELS } from './SignalBus.js';
 import { groupParts, partNames, GROUP_NAMES } from '../parts/Groups.js';
 import { STOCK as RIG, KEY_DIR } from '../renderer/LightRig.js';
+import { MARGIN, partAlias } from './CameraRig.js';
 
 const FAR = 1e6, LAB = 5.4, IDLE_BASS = 0.08;
-const BUS_ACTIONS = ['blast', 'form', 'drop', 'reassemble', 'rearm', 'spark', 'screw', 'latch', 'sock', 'fault', 'group_impulse'];
+const BUS_ACTIONS = ['blast', 'shock', 'form', 'drop', 'reassemble', 'rearm', 'spark', 'screw', 'latch', 'sock', 'fault', 'group_impulse'];
 // compiled into per-frame envelopes rather than fired: what they do is a function of the frame number alone
 const FX_ACTIONS = ['light_pulse', 'highlight_group', 'highlight_part', 'force_field_pulse', 'camera_roll_kick', 'invert_flash', 'glitch_pulse', 'fov_kick'];
 const ACTIONS = [...BUS_ACTIONS, 'camera_cut', 'camera_orbit_kick', 'time_scale_dip', 'density_pulse', 'gravity_pulse', ...FX_ACTIONS];
@@ -100,7 +101,7 @@ export class MusicVideoDirector {
   // ------------------------------------------------------------------------------------------ compile
   compile() {
     const A = this.audio, T = this.track, S = this.script, W = (m) => this.warnings.push(m);
-    const known = ['version', 'title', 'meta', 'duration', 'markers', 'events', 'camera', 'tracks', 'rules', 'channels', 'mods', 'phases', 'hud', 'lab_delay', '$schema', 'notes', 'lights', 'fields', 'tint'];
+    const known = ['version', 'title', 'meta', 'duration', 'markers', 'events', 'camera', 'tracks', 'rules', 'channels', 'mods', 'phases', 'hud', 'lab_delay', '$schema', 'notes', 'lights', 'fields', 'tint', 'floor', 'framing'];
     for (const k in S) if (!known.includes(k)) W(`unknown key "${k}" in the script`);
     this.phases = { ...((A && A.phases) || (T && T.phases) || {}), ...(S.phases || {}) };   // the script may move any of them
     this.bpm = (A && ((A.grid && A.grid.bpm) || (A.meta && A.meta.bpm))) || (T && T.meta && T.meta.bpm) || 120;
@@ -133,6 +134,7 @@ export class MusicVideoDirector {
         if (data.chase) group = chase(names, data);
         ev.push({ t, type, group, kind: data.kind || 'jolt', dir: data.dir, amount: (data.amount ?? 1) * touch(data), sign: data.alternate && (data.index || 0) % 2 ? -1 : 1, rule: data.rule });
       }
+      else if (type === 'shock') ev.push({ t, type, ...data, power: (data.power ?? 0.5) * touch(data) });
       else {
         ev.push({ t, type, ...data });
         if (type === 'rearm' && data.reassemble > 0) ev.push({ t: Math.max(0, t - data.reassemble), type: 'reassemble' });   // springs first, then the snap
@@ -181,6 +183,12 @@ export class MusicVideoDirector {
     // "hud": { "telemetry": "minimal" } leaves the telemetry lines out; the title, the act and phase, the fault log,
     // the callouts and the timeline stay
     this.minimal = !!S.hud && S.hud.telemetry === 'minimal';
+    // "floor": { "grid": false, "scorch": false, "ring": false } takes the floor's tick marks, the blast's scorch and its
+    // shock ring out of the picture; the floor itself stays where it is for the parts to land on
+    const fl = S.floor || {}; this.floor = { grid: fl.grid !== false, scorch: fl.scorch !== false, ring: fl.ring !== false };
+    for (const k in fl) if (!['grid', 'scorch', 'ring'].includes(k)) W(`unknown key "${k}" under floor (grid, scorch, ring)`);
+    // "framing": { "margin": 0.1 } is the safe margin poses with a "frame" or a "trackPart" keep from every edge
+    this.margin = clamp((S.framing && S.framing.margin) ?? MARGIN, 0, 0.4);
     // "hud": { "mode": "labels_only" } draws nothing but part callouts, and those only inside the windows it lists:
     // "labels": [ { "range": [a, b], "parts": [names], "fade": 0.5 } ] (parts left out: every callout)
     this.hudOnly = !!S.hud && S.hud.mode === 'labels_only';
@@ -205,6 +213,7 @@ export class MusicVideoDirector {
     this.ts = this.curve(tr.timeScale, 1, 'tracks.timeScale', 0, 4);
     for (const d of dips) this.envelope(d, (i, e) => { this.ts[i] *= lerp(1, clamp(+d.to, 0, 4), e); });
     for (let i = 0; i < N; i++) if (this.ts[i] < 1e-3) this.ts[i] = 0;
+    this.compileSteps(tr.timeScale);
     // gravity, as a multiple of normal: 0 is weightless, 1 normal, 1.5 to 2 a slam
     this.grav = this.curve(tr.gravity, 1, 'tracks.gravity', 0, 4);
     for (const g of gravs) this.envelope(g, (i, e) => { this.grav[i] = lerp(this.grav[i], clamp(+g.to, 0, 4), e); });
@@ -252,7 +261,7 @@ export class MusicVideoDirector {
       const where = `camera[${i}]`, start = this.time(c.start ?? c.at ?? 0, where + '.start'), end = c.end === undefined || c.cut ? start : this.time(c.end, where + '.end');
       if (end < start) throw new Error(`${where}: it ends (${end.toFixed(2)} s) before it starts (${start.toFixed(2)} s)`);
       if (c.to === undefined) throw new Error(`${where}: a camera cue needs a "to" (a preset name, a pose, or "auto")`);
-      return { start, end, from: c.from, to: c.to, orbit: +c.orbitSpeed || 0, ease: ease(c.ease), where };
+      return { start, end, from: c.from, to: c.to, orbit: +c.orbitSpeed || 0, ease: ease(c.ease), where, portrait: c.portrait, landscape: c.landscape, subject: c.subject, crop: !!c.crop, note: c.note };
     }).sort((a, b) => a.start - b.start);
     const next = (t) => { const c = this.cues.find((x) => x.start > t + 1e-9); return c ? c.start : this.duration + 1; };
     this.cuts = cuts.sort((a, b) => a.t - b.t).map((c, i, all) => {
@@ -265,6 +274,28 @@ export class MusicVideoDirector {
       return { start: c.t, end: hold > 0 ? Math.min(c.t + hold, until) : until, to: shots[pick], orbit: +c.orbitSpeed || 0 };
     });
     this.kicks = kicks.sort((a, b) => a.t - b.t).map((k) => ({ ...k, sign: k.alternate && (k.index || 0) % 2 ? -1 : 1, until: k.decay > 0 ? k.t + k.dur + k.decay : next(k.t) }));
+  }
+
+  // Beat-stepped time. "timeScale": { "keys": [...], "step": [ { "range": [a, b], "on": "8th" } ] } holds the simulation
+  // still between the steps of a cadence and lets it take, on each step, all the time the scale gave it since the last:
+  // slow motion as stop-motion, every jump on the beat. `on` is a lane of the hit chart ("kick", "snare", ..., with
+  // min_vel / cooldown / every / offset as in a rule's trigger) or a division of the grid ("bar", "beat", "8th", "16th");
+  // `spread` shares a step over that many frames (1: one crisp jump). The camera is not held; it never is.
+  compileSteps(spec) {
+    const N = this.frames, list = spec && typeof spec === 'object' && !Array.isArray(spec) ? [].concat(spec.step || []) : [];
+    this.tsBase = this.ts.slice(); this.stepOn = new Uint8Array(N); this.stepWindows = [];
+    list.forEach((w, n) => {
+      const where = `tracks.timeScale.step[${n}]`; if (!Array.isArray(w.range)) throw new Error(`${where}: a stepped stretch needs a range, [from, to]`);
+      const { range, on = '8th', spread = 1, ...trig } = w, src = LANES.includes(on) ? 'hit_chart.' + on : { bar: 'grid.downbeats', beat: 'grid.beats', '8th': 'grid.8th', '16th': 'grid.16th' }[on] || on;
+      const ia = clamp(Math.round(this.time(range[0], where) * FPS), 0, N), ib = clamp(Math.round(this.time(range[1], where) * FPS), 0, N), sp = Math.max(1, Math.round(spread));
+      const hits = [...new Set(this.fires({ range, trigger: { ...trig, source: src } }, where).map((f) => Math.round(f.t * FPS)).filter((f) => f > ia && f < ib))].sort((x, y) => x - y), edges = [ia, ...hits, ib];
+      for (let k = 0; k + 1 < edges.length; k++) {
+        const f0 = edges[k], f1 = edges[k + 1]; let sum = 0; for (let i = f0; i < f1; i++) sum += this.ts[i];
+        const m = Math.min(sp, f1 - f0); for (let i = f0; i < f1; i++) { this.ts[i] = i < f0 + m ? sum / m : 0; this.stepOn[i] = i < f0 + m ? 2 : 1; }
+      }
+      this.stepWindows.push({ a: ia / FPS, b: ib / FPS, on, steps: hits.length + 1 });
+      if (hits.length < 2) this.warnings.push(`${where}: the cadence "${on}" has ${hits.length} step(s) in its range`);
+    });
   }
 
   // One pulse of an instrument: up over `attack`, held, gone over `decay`, handed to fn(frame, 0..1). A hit lands on
@@ -490,8 +521,9 @@ export class MusicVideoDirector {
       // every hit of the lane inside the range whose velocity passes; "every" and "offset" then count what the cooldown leaves
       const lo = g.min_vel ?? 0, hi = g.max_vel ?? 1, minDur = g.min_dur ?? 0;
       for (const h of this.chart(src.slice(10), where)) if (h.vel >= lo && h.vel <= hi && h.dur >= minDur) out.push({ t: h.t, intensity: h.vel, dur: h.dur });
-    } else if (src === 'grid.beats' || src === 'grid.downbeats') {
-      const list = src === 'grid.beats' ? this.beats : this.downbeats, every = Math.max(1, Math.round(g.every || 1)), off = Math.round(g.offset || 0);
+    } else if (src === 'grid.beats' || src === 'grid.downbeats' || src === 'grid.8th' || src === 'grid.16th') {
+      const div = src === 'grid.8th' ? 2 : src === 'grid.16th' ? 4 : 1, B = this.beats;
+      const list = src === 'grid.downbeats' ? this.downbeats : div === 1 ? B : B.flatMap((t, i) => Array.from({ length: div }, (_, k) => t + ((i + 1 < B.length ? B[i + 1] - t : 60 / this.bpm) * k) / div)), every = Math.max(1, Math.round(g.every || 1)), off = Math.round(g.offset || 0);
       list.forEach((t, i) => { if ((((i - off) % every) + every) % every === 0) out.push({ t, intensity: 1 }); });
     } else if (typeof src === 'string' && this.has(src)) {
       const a = this.signal(src), thr = g.threshold ?? 0.5, hy = g.hysteresis ?? 0.05, edge = g.edge || 'rising', i0 = clamp(Math.ceil(t0 * FPS), 0, N - 1), i1 = clamp(Math.floor(t1 * FPS), 0, N - 1);
@@ -502,7 +534,7 @@ export class MusicVideoDirector {
         if (v >= thr) { if (up && edge !== 'falling') { let pk = v; for (let j = i; j < Math.min(N, i + 6); j++) pk = Math.max(pk, a[j]); out.push({ t: i / FPS, intensity: pk }); } up = false; if (v > thr + hy) down = true; }
         if (v < thr) { if (down && edge !== 'rising') out.push({ t: i / FPS, intensity: 1 - v }); down = false; if (v < thr - hy) up = true; }
       }
-    } else throw new Error(`${where}: trigger.source ${JSON.stringify(src)} is not in the analysis (curves.*, tag_curves.*, channels.*, hit_chart.<${LANES.join('|')}>, novelty_events, grid.beats, grid.downbeats)`);
+    } else throw new Error(`${where}: trigger.source ${JSON.stringify(src)} is not in the analysis (curves.*, tag_curves.*, channels.*, hit_chart.<${LANES.join('|')}>, novelty_events, grid.beats, grid.downbeats, grid.8th, grid.16th)`);
     out = out.filter((f) => f.t >= t0 && f.t <= t1).sort((a, b) => a.t - b.t);
     if (g.when) { const w = this.signal(g.when.source), lo = g.when.min ?? -Infinity, hi = g.when.max ?? Infinity; out = out.filter((f) => { const v = w[clamp(Math.round(f.t * FPS), 0, N - 1)]; return v >= lo && v <= hi; }); }
     if (g.quantize) { const list = /bar|down/.test(g.quantize) ? this.downbeats : this.beats; if (list.length) out = out.map((f) => ({ ...f, t: list.reduce((b, x) => (Math.abs(x - f.t) < Math.abs(b - f.t) ? x : b), list[0]) })); }
@@ -525,10 +557,13 @@ export class MusicVideoDirector {
     if (typeof spec === 'number') return o.fill(clamp(spec, lo, hi));
     const keys = (Array.isArray(spec) ? spec : spec.keys || []).map((k, i) => ({ t: this.time(k.t ?? k.at, `${where}.keys[${i}].t`), v: +k.v, e: ease(k.ease || 'smooth') })).sort((a, b) => a.t - b.t);
     for (const k of keys) if (!Number.isFinite(k.v)) throw new Error(`${where}: every key needs a numeric "v"`);
+    // "interp": "log" moves between keys by ratio, not by difference: a density that halves and halves again at an even
+    // pace, where a straight line from fine to coarse crawls at first and snaps at the end
+    const logI = !Array.isArray(spec) && spec.interp === 'log' && keys.every((k) => k.v > 0), mixv = logI ? (a, b, u) => Math.exp(lerp(Math.log(a), Math.log(b), u)) : lerp;
     if (keys.length) for (let i = 0, j = 0; i < N; i++) {
       const t = i / FPS; while (j < keys.length - 1 && t >= keys[j + 1].t) j++;
       const a = keys[j], b = keys[j + 1];
-      o[i] = t <= a.t || !b ? a.v : lerp(a.v, b.v, b.e(clamp((t - a.t) / Math.max(1e-9, b.t - a.t), 0, 1)));
+      o[i] = t <= a.t || !b ? a.v : mixv(a.v, b.v, b.e(clamp((t - a.t) / Math.max(1e-9, b.t - a.t), 0, 1)));
     }
     const window = (r, fade, w) => { const a = r ? this.time(r[0], w) : 0, b = r ? this.time(r[1], w) : this.duration, f = Math.max(1e-6, fade ?? 0.5); return (t) => sm(a, a + f, t) * (1 - sm(b - f, b, t)) * (t >= a && t <= b ? 1 : 0); };
     (Array.isArray(spec) ? [] : [].concat(spec.lfo || [])).forEach((l, n) => {
@@ -628,7 +663,7 @@ export class MusicVideoDirector {
       else if (e.type === 'screw') bus.popScrew();
       else if (e.type === 'latch') bus.breakLatch();
       else if (e.type === 'sock') bus.ejectSock();
-      else if (e.type === 'blast') { if (e.free || e.springDelay > 0) bus.fire('blast', { free: !!e.free, springDelay: +e.springDelay || 0 }); else bus.triggerBlast(); }
+      else if (e.type === 'blast') { if (e.free || e.springDelay > 0 || e.contain) bus.fire('blast', { free: !!e.free, springDelay: +e.springDelay || 0, contain: e.contain || null }); else bus.triggerBlast(); }
       else if (e.type === 'reassemble') bus.reassemble();
       else bus.fire(e.type, e);                              // form, drop, rearm
     }
@@ -667,58 +702,95 @@ export class MusicVideoDirector {
     return { tg: p.tg.slice(), D: rig.dist(p.fit), yaw: p.yaw, pitch: p.pitch, k: p.k, follow: p.follow || null, slab: p.slab || 0 };
   }
   // A pose is a preset name, "auto" (the engine's own lifecycle camera), or { preset?, tg?, D?, fit?, zoom?, yaw?,
-  // pitch?, k?, fov?, roll?, follow?, slab? }. What is left out is taken from `base`; a number written as a signed
-  // string ("+0.6") is added to it. `follow` names a part to keep in the middle of the picture (null lets go of it;
-  // so does giving a `tg`), `fov` scales the field of view, `roll` tilts the camera, `slab` cuts away the foreground.
+  // pitch?, k?, fov?, roll?, follow?, slab?, frame?, fill?, margin?, trackPart? }. What is left out is taken from
+  // `base`; a number written as a signed string ("+0.6") is added to it. `fov` scales the field of view, `roll` tilts
+  // the camera, `slab` cuts away the foreground.
+  //
+  //   frame      a subject the camera holds whole, whatever the shape of the picture: "machine", "exploded", "debris"
+  //              (every loose part, live), a part or a list of parts, { box: [lo, hi] } or { sphere: [x, y, z, r] }.
+  //              The target and the distance are then worked out each frame from the heading, the lens and the
+  //              subject, against the picture's width and its height, with `margin` (0.1) left clear at every edge.
+  //              `fill` (1) is how much of that safe picture the subject takes: 0.7 stands a little further back.
+  //   trackPart  a part ("drum", "motor", "burner", "blower", "sock", any part name) the camera rides on: it looks at
+  //              where the part is, eased by a critically damped spring, from the distance that holds a sphere of
+  //              radius `fit` (the part's own size unless given) in the safe picture.
+  //   follow     the older, unsmoothed form: keeps a part in the middle of the picture at the pose's own distance.
   pose(spec, base, rig) {
     if (spec === 'auto') return { auto: true };
     const b = base && !base.auto ? base : rig.stock('asm');
     if (typeof spec === 'string') return this.preset(spec, rig);
-    const p = spec.preset ? this.preset(spec.preset, rig) : { tg: b.tg.slice(), D: b.D, yaw: b.yaw, pitch: b.pitch, k: b.k, follow: b.follow || null, slab: b.slab || 0 };
+    const p = spec.preset ? this.preset(spec.preset, rig) : { tg: b.tg.slice(), D: b.D, yaw: b.yaw, pitch: b.pitch, k: b.k, follow: b.follow || null, slab: b.slab || 0, frame: b.frame ?? null, fill: b.fill ?? 1, margin: b.margin, track: b.track || null, R: b.R };
     if (!spec.preset) { if (b.fov !== undefined) p.fov = b.fov; if (b.roll !== undefined) p.roll = b.roll; }
     const num = (v, cur) => (typeof v === 'string' && /^[+-]/.test(v.trim()) ? cur + +v : +v);
-    if (Array.isArray(spec.tg)) { p.tg = spec.tg.map((v, i) => num(v, p.tg[i])); p.follow = null; }
-    if (spec.follow !== undefined) { if (spec.follow !== null && !groupParts(spec.follow)) throw new Error(`camera: follow: "${spec.follow}" is not a part`); p.follow = spec.follow; }
+    if (Array.isArray(spec.tg)) { p.tg = spec.tg.map((v, i) => num(v, p.tg[i])); p.follow = p.frame = p.track = null; }
+    if (spec.follow !== undefined) { if (spec.follow !== null && !groupParts(spec.follow)) throw new Error(`camera: follow: "${spec.follow}" is not a part`); p.follow = spec.follow; p.frame = p.track = null; }
     for (const k of ['fov', 'roll', 'slab']) if (spec[k] !== undefined) { p[k] = num(spec[k], p[k] ?? (k === 'fov' ? 1 : 0)); if (!Number.isFinite(p[k])) throw new Error(`camera: ${JSON.stringify(spec)} does not give a finite ${k}`); }
-    if (spec.fit !== undefined) p.D = rig.dist(+spec.fit);
-    if (spec.D !== undefined) p.D = num(spec.D, p.D);
-    if (spec.zoom !== undefined) p.D /= Math.max(1e-3, +spec.zoom);
     for (const k of ['yaw', 'pitch', 'k']) if (spec[k] !== undefined) p[k] = num(spec[k], p[k]);
+    if (spec.margin !== undefined) p.margin = clamp(+spec.margin, 0, 0.4);
+    if (spec.frame !== undefined) {
+      const f = spec.frame, named = typeof f === 'string' || Array.isArray(f);
+      if (f !== null && named && !['machine', 'exploded', 'debris'].includes(f) && !groupParts([].concat(f).map(partAlias))) throw new Error(`camera: frame: ${JSON.stringify(f)} is not "machine", "exploded", "debris", a part or a group`);
+      p.frame = f; p.follow = p.track = null; p.fill = 1; p.k = spec.k ?? 0;
+      if (f === 'debris' && rig.tracker) rig.tracker.useCloud = true;
+    }
+    if (spec.trackPart !== undefined) {
+      const n = spec.trackPart === null ? null : partAlias(spec.trackPart), part = n && rig.machine ? rig.machine.byName[n] : null;
+      if (n && !partNames(n)) throw new Error(`camera: trackPart: "${spec.trackPart}" is not a part (drum, motor, burner, blower, sock, ...)`);
+      p.track = n; p.follow = p.frame = null; p.k = spec.k ?? 0;
+      if (n) { p.R = spec.fit !== undefined ? +spec.fit : (part ? part.rad : 5) * 1.5 + 2; p.D = rig.distSphere(p.R, p.fov ?? 1, p.margin ?? this.margin); if (rig.tracker && part) rig.tracker.watch(n); }
+    } else if (spec.fit !== undefined) p.D = rig.dist(+spec.fit);
+    if (spec.fill !== undefined) p.fill = clamp(+spec.fill, 0.05, 4);
+    if (spec.D !== undefined) p.D = num(spec.D, p.D);
+    if (spec.zoom !== undefined) { if (p.frame) p.fill *= Math.max(1e-3, +spec.zoom); else p.D /= Math.max(1e-3, +spec.zoom); }
     for (const k of ['D', 'yaw', 'pitch', 'k', ...[0, 1, 2].map((i) => 'tg' + i)]) { const v = k.startsWith('tg') ? p.tg[+k[2]] : p[k]; if (!Number.isFinite(v)) throw new Error(`camera: ${JSON.stringify(spec)} does not give a finite ${k}`); }
     return p;
   }
+  // Where a pose is looking and from how far, this frame: { tg, D }. A framed subject is fitted, a tracked part is
+  // found where the tracker has it, a followed one where it is. While poses are being resolved there is no "this
+  // frame", and the machine as it stands when whole stands in.
+  settle(p, rig, yaw = p.yaw, pitch = p.pitch, fov = p.fov ?? 1) {
+    const still = !!this.resolving;
+    if (p.frame) { const f = rig.frameOf(rig.subject(p.frame, yaw, still), yaw, pitch, fov, p.margin ?? this.margin); return { tg: f.tg, D: f.D / (p.fill || 1) }; }
+    if (p.track) { const part = rig.machine && rig.machine.byName[p.track], w = !still && rig.tracker ? rig.tracker.at(p.track) : part ? rig.homeOf(part) : null; return { tg: (w || p.tg).slice(), D: p.D }; }
+    const w = p.follow && !still && rig.locate ? rig.locate(p.follow) : null;
+    return { tg: w || p.tg, D: p.D };
+  }
+  // what a pose must not let out of the picture, as a subject for the rig, or null
+  held(p, rig, yaw) {
+    if (p.frame) return rig.subject(p.frame, yaw, !!this.resolving);
+    if (p.track && rig.tracker && !this.resolving) { const c = rig.tracker.at(p.track); return c ? { pts: [], spheres: [{ c, r: p.R * 0.8 }] } : null; }
+    return null;
+  }
   mix(a, b, u, t, rig, bus) {
     const A = a.auto ? rig.directed(t, bus || NEUTRAL) : a, B = b.auto ? rig.directed(t, bus || NEUTRAL) : b;
-    // a pose that has arrived keeps the part it follows (camera() finds the part each frame); on the way there the
-    // move runs between where the two poses are looking now
-    if (u >= 1) return { tg: B.tg.slice(), D: B.D, yaw: B.yaw, pitch: B.pitch, k: B.k, fov: B.fov ?? 1, roll: B.roll ?? 0, slab: B.slab || 0, follow: B.follow || null };
-    const ta = this.target(A, rig), tb = this.target(B, rig);
-    return { tg: [0, 1, 2].map((i) => lerp(ta[i], tb[i], u)), D: Math.exp(lerp(Math.log(A.D), Math.log(B.D), u)), yaw: lerp(A.yaw, B.yaw, u), pitch: lerp(A.pitch, B.pitch, u), k: lerp(A.k, B.k, u),
-      fov: Math.exp(lerp(Math.log(A.fov ?? 1), Math.log(B.fov ?? 1), u)), roll: lerp(A.roll ?? 0, B.roll ?? 0, u), slab: lerp(A.slab || 0, B.slab || 0, u), follow: null };
+    // a pose that has arrived keeps what it frames, tracks or follows (camera() settles it each frame); on the way
+    // there the move runs between where the two poses are looking now
+    if (u >= 1) return { tg: B.tg.slice(), D: B.D, yaw: B.yaw, pitch: B.pitch, k: B.k, fov: B.fov ?? 1, roll: B.roll ?? 0, slab: B.slab || 0, follow: B.follow || null, frame: B.frame ?? null, fill: B.fill ?? 1, margin: B.margin, track: B.track || null, R: B.R };
+    const sa = this.settle(A, rig), sb = this.settle(B, rig), wholeA = A.frame === 'machine' || A.frame === 'debris', wholeB = B.frame === 'machine' || B.frame === 'debris';
+    const same = A.frame && B.frame && JSON.stringify(A.frame) === JSON.stringify(B.frame);
+    return { tg: [0, 1, 2].map((i) => lerp(sa.tg[i], sb.tg[i], u)), D: Math.exp(lerp(Math.log(sa.D), Math.log(sb.D), u)), yaw: lerp(A.yaw, B.yaw, u), pitch: lerp(A.pitch, B.pitch, u), k: lerp(A.k, B.k, u),
+      fov: Math.exp(lerp(Math.log(A.fov ?? 1), Math.log(B.fov ?? 1), u)), roll: lerp(A.roll ?? 0, B.roll ?? 0, u), slab: lerp(A.slab || 0, B.slab || 0, u), follow: null,
+      // a move between two framings of one subject keeps that subject whole all the way
+      guard: same ? B.frame : wholeA && wholeB ? 'debris' : null, margin: Math.min(A.margin ?? this.margin, B.margin ?? this.margin) };
   }
-  // where a pose is looking: at its part, wherever that is this frame, or at its own target. While poses are being
-  // resolved there is no "this frame", and the part's home stands in.
-  target(p, rig) {
-    const w = p.follow && !this.resolving && rig.locate ? rig.locate(p.follow) : null;
-    return w || p.tg;
-  }
+  target(p, rig) { return this.settle(p, rig).tg; }
   cue(i, t, rig, bus) {
     const c = this.cues[i], r = this.poses[i], u = c.end > c.start ? c.ease(clamp((t - c.start) / (c.end - c.start), 0, 1)) : 1;
     const p = this.mix(r.from, r.to, u, t, rig, bus); p.yaw += c.orbit * (t - c.start);
     return p;
   }
-  scripted(t, rig, bus) {
-    let i = -1; while (i + 1 < this.cues.length && this.cues[i + 1].start <= t) i++;
-    return i < 0 ? null : this.cue(i, t, rig, bus);
-  }
+  cueAt(t) { let i = -1; while (i + 1 < this.cues.length && this.cues[i + 1].start <= t) i++; return i; }
+  scripted(t, rig, bus) { const i = this.cueAt(t); return i < 0 ? null : this.cue(i, t, rig, bus); }
   // Poses depend on the picture's proportions (a preset is a framing, not a distance), so they are resolved against
-  // the rig, once per grid.
+  // the rig, once per grid. A cue may carry "portrait": { ... } and "landscape": { ... }: keys laid over its poses
+  // when the picture is that way up.
   resolve(rig) {
     this.poses = []; this.posesFor = rig.grid; this.resolving = true;
+    const over = (spec, o) => (!o || spec === undefined || spec === 'auto' ? spec : typeof spec === 'string' ? { preset: spec, ...o } : { ...spec, ...o });
     this.cues.forEach((c, i) => {
-      const prev = i ? (this.poses[i - 1].to.auto ? { auto: true } : this.cue(i - 1, c.start, rig, null)) : { auto: true };
-      const from = c.from !== undefined ? this.pose(c.from, prev, rig) : prev;
-      const to = this.pose(c.to, from, rig);
+      const prev = i ? (this.poses[i - 1].to.auto ? { auto: true } : this.cue(i - 1, c.start, rig, null)) : { auto: true }, o = rig.portrait ? c.portrait : c.landscape;
+      const from = c.from !== undefined ? this.pose(over(c.from, o), prev, rig) : prev;
+      const to = this.pose(over(c.to, o), from, rig);
       // an absolute heading is reached the short way round; only a relative one ("+6.2832") asks for whole turns
       if (!from.auto && !to.auto && !(c.to && typeof c.to === 'object' && typeof c.to.yaw === 'string')) to.yaw = from.yaw + (to.yaw - from.yaw) - TAU * Math.round((to.yaw - from.yaw) / TAU);
       this.poses.push({ from, to });
@@ -727,23 +799,48 @@ export class MusicVideoDirector {
     this.resolving = false;
   }
   // The camera at time t: { tg, D, yaw, pitch, k }, or null when the script has no camera of its own (the engine's
-  // lifecycle camera then plays). A function of t only.
+  // lifecycle camera then plays). A function of t and of where the tracked parts are, which is a function of t.
   camera(t, rig, bus) {
     if (!this.cues.length && !this.cuts.length && !this.kicks.length && !this.lensed) return null;
     if (this.posesFor !== rig.grid) this.resolve(rig);
-    let p = this.scripted(t, rig, bus) || this.mix({ auto: true }, { auto: true }, 1, t, rig, bus);
+    let p = this.scripted(t, rig, bus) || this.mix({ auto: true }, { auto: true }, 1, t, rig, bus), zoom = 1;
     for (let i = this.cuts.length - 1; i >= 0; i--) { const c = this.cuts[i]; if (c.start <= t) { if (t < c.end) { p = { ...c.pose, tg: c.pose.tg.slice() }; p.yaw += c.orbit * (t - c.start); } break; } }
     for (const k of this.kicks) {
       if (k.t > t) break; if (t >= k.until) continue;
       const u = EASE.out(clamp((t - k.t) / Math.max(1e-6, k.dur), 0, 1)) * (k.decay > 0 ? 1 - EASE.smooth(clamp((t - k.t - k.dur) / k.decay, 0, 1)) : 1), g = (k.scale_by_intensity ? k.intensity ?? 1 : 1) * u;
-      p.yaw += k.sign * k.dyaw * g; p.pitch += k.dpitch * g; p.D *= Math.pow(k.zoom > 0 ? 1 / k.zoom : 1, g);
+      p.yaw += k.sign * k.dyaw * g; p.pitch += k.dpitch * g; zoom *= Math.pow(k.zoom > 0 ? 1 / k.zoom : 1, g);
     }
     p.yaw += this.at(this.mods.sway, t);
-    if (p.follow) { p.tg = this.target(p, rig).slice(); }
+    p.pitch = clamp(p.pitch, -1.45, 1.5);
     // the lens and the tilt: the pose's own, times the fov track and its kicks, plus the roll track and its kicks
-    p.fov = clamp((p.fov ?? 1) * this.at(this.fx.fov, t), 0.3, 3); p.roll = (p.roll ?? 0) + this.at(this.fx.roll, t); p.D *= this.at(this.dolly, t);
-    p.pitch = clamp(p.pitch, -1.45, 1.5); p.D = clamp(p.D, 12, 3000);
+    p.fov = clamp((p.fov ?? 1) * this.at(this.fx.fov, t), 0.3, 3); p.roll = (p.roll ?? 0) + this.at(this.fx.roll, t);
+    if (p.frame || p.track || p.follow) { const f = this.settle(p, rig, p.yaw, p.pitch, p.fov); p.tg = f.tg.slice(); p.D = f.D; }
+    p.D *= zoom * this.at(this.dolly, t);
+    // whatever the kicks and the lens did, a framed subject stays whole
+    const g = p.frame ? this.held(p, rig, p.yaw) : p.guard ? rig.subject(p.guard, p.yaw) : p.track ? this.held(p, rig, p.yaw) : null;
+    if (g) p.D = Math.max(p.D, rig.needD(g, p.tg, p.yaw, p.pitch, p.fov, p.frame || p.guard ? p.margin ?? this.margin : 0.02));
+    p.D = clamp(p.D, 12, 3000);
     return p;
+  }
+  // What the shot at time t is of, for an audit of the framing: { name, kind, sub } with sub a subject for the rig, exact
+  // and live. A cue's own "subject" wins; then what its pose frames or tracks; then the whole dryer, part by part.
+  // On a move between a detail and a wide shot the detail is the subject until the move is over.
+  subjectAt(t, rig) {
+    const i = this.cueAt(t); if (i < 0 || !this.poses) return { name: 'dryer', kind: 'whole', sub: rig.dryer() };
+    const c = this.cues[i], r = this.poses[i], done = c.end <= c.start || t >= c.end;
+    const of = (p) => (p && !p.auto ? (p.track ? p.track : p.follow ? p.follow : p.frame && !['machine', 'exploded', 'debris'].includes(p.frame) ? p.frame : null) : null);
+    // travelling from one detail to another, the shot is of neither until it arrives
+    if (!done && c.subject === undefined && of(r.to) && of(r.from) && JSON.stringify(of(r.to)) !== JSON.stringify(of(r.from))) return { name: `${of(r.from)} > ${of(r.to)}`, kind: 'transit', sub: rig.subject(of(r.to), 0), crop: true };
+    const spec = c.subject ?? (done ? of(r.to) : of(r.to) ?? of(r.from));
+    if (spec === undefined || spec === null || ['machine', 'exploded', 'debris', 'dryer'].includes(spec)) return { name: 'dryer', kind: 'whole', sub: rig.dryer(), crop: c.crop };
+    return { name: typeof spec === 'string' ? spec : Array.isArray(spec) ? spec.join('+') : spec.sphere ? 'sphere' : 'box', kind: 'detail', sub: rig.subject(spec, 0), crop: c.crop };
+  }
+  // the cues as resolved for the rig's picture, for the cut sheet
+  shots(rig) {
+    if (this.posesFor !== rig.grid) this.resolve(rig);
+    return this.cues.map((c, i) => { const r = this.poses[i], to = r.to, fr = r.from, moving = !to.auto && !fr.auto && c.end > c.start && (Math.abs(to.yaw - fr.yaw) > 1e-3 || Math.abs(to.pitch - fr.pitch) > 1e-3);
+      return { start: c.start, end: c.end, note: c.note || null, mode: to.auto ? 'auto' : to.track ? 'trackPart:' + to.track : to.follow ? 'follow:' + to.follow : c.orbit || moving ? 'orbit' : c.end > c.start ? 'dolly' : 'fixed',
+        frames: to.auto ? null : to.frame ? (typeof to.frame === 'string' ? to.frame : JSON.stringify(to.frame)) : null, orbit: c.orbit, override: !!(rig.portrait ? c.portrait : c.landscape) }; });
   }
 
   // what was compiled, for the page, the scripts and the curious
@@ -756,8 +853,11 @@ export class MusicVideoDirector {
       timeScale: { min: tmin }, density: { min: this.minDensity, max: this.maxDensity }, warnings: this.warnings.slice(),
       // the hit chart the rules had to work with, and what was compiled for the lights, the looks, the parts and the fields
       hitChart: this.audio && this.audio.hit_chart ? Object.fromEntries(Object.entries(this.audio.hit_chart).map(([k, v]) => [k, v.length])) : null,
-      pulses: { ...this.fxCount }, glowing: [...this.glow.keys()], fields: this.fielded, lensed: this.lensed };
+      pulses: { ...this.fxCount }, glowing: [...this.glow.keys()], fields: this.fielded, lensed: this.lensed,
+      floor: { ...this.floor }, steps: this.stepWindows.map((w) => ({ ...w })), densityRate: this.densityRate() };
   }
+  // the fastest the character density ever changes, in octaves (halvings or doublings) a second
+  densityRate() { let m = 0; for (let i = 1; i < this.frames; i++) m = Math.max(m, Math.abs(Math.log2(this.dens[i] / this.dens[i - 1])) * FPS); return m; }
   // which cycle the song is in at time t, for the HUD: { act, acts, formed }
   act(t) { const c = this.cycleAt(t); return { act: c.index + 1, acts: this.cycles.length, formed: c.formed }; }
   // the moments worth a tick on the HUD's timeline

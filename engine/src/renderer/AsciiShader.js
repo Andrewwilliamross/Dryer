@@ -173,9 +173,10 @@ void main(){
 // Two builds of it: the plain one, which is all a frame without post effects pays for (this pass runs once per
 // canvas pixel, and on a software rasteriser every operation in it shows), and one with the effects compiled in.
 const BLIT_FS = (fx) => HEAD + `
-uniform sampler2D tCell, tAtlas; uniform ivec2 uCell, uGrid; uniform vec4 uLattice; uniform float uMatch;
+uniform sampler2D tCell, tAtlas, tAtlasB; uniform ivec2 uCell, uCellB, uGrid; uniform vec4 uLattice; uniform float uMatch, uMix;
 out vec4 o;
 float ink(int g, ivec2 q){ q = clamp(q, ivec2(0), uCell - 1); return texelFetch(tAtlas, ivec2(g * uCell.x + q.x, q.y), 0).r; }
+float inkB(int g, ivec2 q){ q = clamp(q, ivec2(0), uCellB - 1); return texelFetch(tAtlasB, ivec2(g * uCellB.x + q.x, q.y), 0).r; }
 ${fx ? `uniform vec4 uFx;     // invert 0..1, tear (the furthest a row is thrown, in characters), tear seed, tint amount
 uniform vec3 uTint;
 float h1(float n){ return fract(sin(n * 127.1 + 11.7) * 43758.5453); }
@@ -202,6 +203,12 @@ vec4 post(float c){ c = mix(c, 1.0 - c, uFx.x); return vec4(c * mix(vec3(1.0), u
   // boundary crosses a pixel that the stretch does not crawl
   vec2 f = fract(u) * vec2(uCell) - 0.5; ivec2 i = ivec2(floor(f)); vec2 w = clamp((f - vec2(i) - 0.5) * 3.0 + 0.5, 0.0, 1.0);
   float a = mix(mix(ink(g, i), ink(g, i + ivec2(1, 0)), w.x), mix(ink(g, i + ivec2(0, 1)), ink(g, i + ivec2(1, 1)), w.x), w.y);
+  // A character between two whole-pixel sizes is drawn from the glyphs of both, in proportion: as the grid is scaled the
+  // strokes thicken and thin evenly, where a switch from one size's glyphs to the next's is a step in brightness
+  if (uMix > 0.0) {
+    f = fract(u) * vec2(uCellB) - 0.5; i = ivec2(floor(f)); w = clamp((f - vec2(i) - 0.5) * 3.0 + 0.5, 0.0, 1.0);
+    a = mix(a, mix(mix(inkB(g, i), inkB(g, i + ivec2(1, 0)), w.x), mix(inkB(g, i + ivec2(0, 1)), inkB(g, i + ivec2(1, 1)), w.x), w.y), uMix);
+  }
   o = post(floor(min(1.0, a * cd.g * uMatch) * 255.0) / 255.0);
 }`;
 
