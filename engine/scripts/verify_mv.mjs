@@ -1,7 +1,9 @@
 // Checks of the music-video layer against the production build, in headless Chromium:
 //
 //   node scripts/verify_mv.mjs --audio-data audio_data.json --script public/demo/mv_script.json [--audio song.mp3]
-//   options: --only base | v2   run only the checks that were there before v2, or only the v2 instruments
+//   options: --only base | v2 | v3   run only the checks that were there before v2, only the v2 instruments, or only the
+//            v3 ones (scripts/checks_v3.mjs: framing in 16:9 and 9:16, part tracking, the floor's marks, beat-stepped time,
+//            chained explosions, density ramps, and the framing audit of the script itself); --debug prints the measurements
 //
 // It wants a script with at least one rearm and two blasts, some slow motion and a moving character density (the
 // demo script has all of them). When the analysis has a hit chart, the v2 instruments are checked too, with small
@@ -12,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { serveDist, launch, openPage, args, ROOT } from './lib.mjs';
+import { runV3 } from './checks_v3.mjs';
 
 const a = args({ script: 'public/demo/mv_script.json' });
 const file = (p) => path.resolve(ROOT, String(p)), json = (p) => JSON.parse(fs.readFileSync(file(p), 'utf8'));
@@ -20,7 +23,34 @@ const fails = [];
 const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails.push(m); };
 const server = await serveDist(a.audio ? { '/__song': file(a.audio) } : {});
 
-if (a.only !== 'v2') {
+// --- live playback locked to the audio's clock (real time, so on the GPU) ---
+// It runs first: it measures real time, and the software-rasterised checks below load every core of the machine,
+// which is still settling for a second or two after each of them.
+if (a.audio && a.only !== 'v2' && a.only !== 'v3') {
+  const browser = await launch({ gpu: true, args: ['--autoplay-policy=no-user-gesture-required'] }), { page, errors } = await openPage(browser, server.url, 1280, 720, 1);
+  const D = (fn, arg) => page.evaluate(fn, arg);
+  await D((s) => { const d = window.__dryer; d.setMode('show'); d.loadShow(s); d.attachAudio('/__song'); }, src);
+  await page.waitForFunction(() => window.__dryer.getStats().audio && window.__dryer.getStats().audio.duration > 1, null, { timeout: 20000 });
+  const read = () => D(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => { const s = window.__dryer.getStats(); r({ frame: s.frame, at: s.audio.t, want: Math.round(s.audio.t * 60), paused: s.audio.paused, fps: s.fps }); }))));
+  const idle = await read();
+  await page.keyboard.press('Space'); const lag = [];
+  for (let i = 0; i < 12; i++) { await page.waitForTimeout(300); const s = await read(); lag.push(s.want - s.frame); }
+  const p1 = await read();
+  ok(idle.paused && idle.frame === 0 && !p1.paused && p1.at > 3, `SPACE starts the song and the show with it: ${p1.at.toFixed(2)} s of audio after 3.6 s (${p1.fps.toFixed(0)} fps)`);
+  ok(lag.every((x) => x >= 0 && x <= 2), `the picture is frame round(currentTime * 60), give or take the display's own frame: behind by ${Math.min(...lag)} .. ${Math.max(...lag)} frames over 12 readings`);
+  await page.keyboard.press('ArrowRight'); await page.keyboard.press('>'); await page.waitForTimeout(700); const p2 = await read();
+  ok(p2.at - p1.at > 2.4 && p2.want - p2.frame <= 2, `> scrubs the song forward and the picture follows: ${p1.at.toFixed(2)} -> ${p2.at.toFixed(2)} s, ${p2.want - p2.frame} frames behind`);
+  await page.keyboard.press('Space'); await page.waitForTimeout(400); const p3 = await read(); await page.waitForTimeout(400); const p4 = await read();
+  ok(p3.paused && p4.frame === p3.frame && Math.abs(p4.frame - p4.want) <= 2, `SPACE pauses both: the song at ${p4.at.toFixed(2)} s, the picture at frame ${p4.frame}`);
+  await page.keyboard.press('ArrowLeft'); await page.keyboard.press('<'); await page.waitForFunction(() => { const s = window.__dryer.getStats(); return s.frame === Math.round(s.audio.t * 60); }, null, { timeout: 30000 }); const p5 = await read();
+  const stepped = await D((f) => window.__dryer.director && (() => { const d = window.__dryer, live = d.getStats().digest; return { live, again: d.stepFrame(f).digest }; })(), p5.frame);
+  ok(p4.at - p5.at > 1.9 && p5.frame === p5.want && stepped.live === stepped.again, `< scrubs backward: the show replays from the top to frame ${p5.frame} (${p5.at.toFixed(2)} s), and it is the frame stepFrame(${p5.frame}) gives`);
+  ok(errors.length === 0, 'no console errors during audio-locked playback ' + JSON.stringify(errors.slice(0, 3)));
+  await browser.close();
+} else console.log('SKIP the audio-sync check (no --audio)');
+
+
+if (a.only !== 'v2' && a.only !== 'v3') {
   const browser = await launch(), { page, errors } = await openPage(browser, server.url, 1280, 720, 1);
   const D = (fn, arg) => page.evaluate(fn, arg), F = (t) => Math.round(t * 60);
   const base = await D(() => { const d = window.__dryer; d.setMode('show'); return { digest: d.stepFrame(600).digest, T: { ...d.TL } }; });
@@ -115,7 +145,7 @@ if (a.only !== 'v2') {
 // --- v2: the hit chart, the light rig, part groups, emissives, force fields, the lens and the post effects ---
 // Small scripts written for the purpose, each compared with a twin that leaves one thing out. Everything is read
 // from stepFrame(i), so every comparison is also a statement about determinism.
-if (a.only === 'base') console.log('SKIP the v2 instrument checks (--only base)');
+if (a.only === 'base' || a.only === 'v3') console.log('SKIP the v2 instrument checks (--only ' + a.only + ')');
 else if (src.audioData && src.audioData.hit_chart) {
   const browser = await launch(), { page, errors } = await openPage(browser, server.url, 1280, 720, 1);
   const D = (fn, arg) => page.evaluate(fn, arg), chart = src.audioData.hit_chart, AD = src.audioData;
@@ -313,29 +343,9 @@ else if (src.audioData && src.audioData.hit_chart) {
   await browser.close();
 } else console.log('SKIP the v2 instrument checks (this audio_data.json has no hit_chart; encode it again with dryer-audio-encoder 2.1)');
 
-// --- live playback locked to the audio's clock (real time, so on the GPU) ---
-if (a.audio && a.only !== 'v2') {
-  const browser = await launch({ gpu: true, args: ['--autoplay-policy=no-user-gesture-required'] }), { page, errors } = await openPage(browser, server.url, 1280, 720, 1);
-  const D = (fn, arg) => page.evaluate(fn, arg);
-  await D((s) => { const d = window.__dryer; d.setMode('show'); d.loadShow(s); d.attachAudio('/__song'); }, src);
-  await page.waitForFunction(() => window.__dryer.getStats().audio && window.__dryer.getStats().audio.duration > 1, null, { timeout: 20000 });
-  const read = () => D(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => { const s = window.__dryer.getStats(); r({ frame: s.frame, at: s.audio.t, want: Math.round(s.audio.t * 60), paused: s.audio.paused, fps: s.fps }); }))));
-  const idle = await read();
-  await page.keyboard.press('Space'); const lag = [];
-  for (let i = 0; i < 12; i++) { await page.waitForTimeout(300); const s = await read(); lag.push(s.want - s.frame); }
-  const p1 = await read();
-  ok(idle.paused && idle.frame === 0 && !p1.paused && p1.at > 3, `SPACE starts the song and the show with it: ${p1.at.toFixed(2)} s of audio after 3.6 s (${p1.fps.toFixed(0)} fps)`);
-  ok(lag.every((x) => x >= 0 && x <= 2), `the picture is frame round(currentTime * 60), give or take the display's own frame: behind by ${Math.min(...lag)} .. ${Math.max(...lag)} frames over 12 readings`);
-  await page.keyboard.press('ArrowRight'); await page.keyboard.press('>'); await page.waitForTimeout(700); const p2 = await read();
-  ok(p2.at - p1.at > 2.4 && p2.want - p2.frame <= 2, `> scrubs the song forward and the picture follows: ${p1.at.toFixed(2)} -> ${p2.at.toFixed(2)} s, ${p2.want - p2.frame} frames behind`);
-  await page.keyboard.press('Space'); await page.waitForTimeout(400); const p3 = await read(); await page.waitForTimeout(400); const p4 = await read();
-  ok(p3.paused && p4.frame === p3.frame && Math.abs(p4.frame - p4.want) <= 2, `SPACE pauses both: the song at ${p4.at.toFixed(2)} s, the picture at frame ${p4.frame}`);
-  await page.keyboard.press('ArrowLeft'); await page.keyboard.press('<'); await page.waitForFunction(() => { const s = window.__dryer.getStats(); return s.frame === Math.round(s.audio.t * 60); }, null, { timeout: 30000 }); const p5 = await read();
-  const stepped = await D((f) => window.__dryer.director && (() => { const d = window.__dryer, live = d.getStats().digest; return { live, again: d.stepFrame(f).digest }; })(), p5.frame);
-  ok(p4.at - p5.at > 1.9 && p5.frame === p5.want && stepped.live === stepped.again, `< scrubs backward: the show replays from the top to frame ${p5.frame} (${p5.at.toFixed(2)} s), and it is the frame stepFrame(${p5.frame}) gives`);
-  ok(errors.length === 0, 'no console errors during audio-locked playback ' + JSON.stringify(errors.slice(0, 3)));
-  await browser.close();
-} else console.log('SKIP the audio-sync check (no --audio)');
+// --- the v3 instruments, and the framing audit of the script
+if (a.only !== 'base' && a.only !== 'v2' && src.audioData && src.audioData.hit_chart) await runV3({ server, src, ok, a });
+else console.log('SKIP the v3 instrument checks');
 
 server.close();
 console.log(fails.length ? `\n${fails.length} FAILED` : '\nALL PASSED');

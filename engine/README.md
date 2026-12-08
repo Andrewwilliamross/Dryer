@@ -68,7 +68,7 @@ Any part may be left out. The analysis alone plays its own single lifecycle on i
 
 ### mv_script.json
 
-`public/demo/mv_script.json` is a worked example, and a whole one: the 188-second final cut v2. Every act hangs on a named marker and the rules' ranges are written in markers too, so a moment is retimed by moving one line. It runs the machine through five cycles: ballistic blasts in slow motion with the camera jumping on the hits, exploded views played by force fields and macro cuts, gravity switched between weightless and a slam, fast reassemblies, a labelled diagram, and a hit-chart rule for every lane in every state. `node scripts/cut_sheet.mjs --audio-data … --script …` prints its cut sheet.
+`public/demo/mv_script.json` is a worked example, and a whole one: the 188-second final cut v5, written by `scripts/gen_final_cut_v5.py` (tune the cut there and run it again). Every act hangs on a named marker and the rules' ranges are written in markers too, so a moment is retimed by moving one line. Every shot frames a subject or rides on a part, so the same script fits a 16:9 picture and a 9:16 one. It runs the machine through five cycles: a first blast from a three-quarter view that loses its detail slowly while the camera rises over it, a blast at a tenth of the speed stepped on the eighth notes, two held and chained explosions, exploded views played by force fields with the camera travelling from part to part, fast reassemblies, a labelled diagram, and a hit-chart rule for every lane in every state. `node scripts/cut_sheet.mjs --audio-data … --script … --out cut_sheet_v5.md` writes its cut sheet: every shot with its state, camera, framing in both pictures, time scale, gravity and density.
 
 ```json
 {
@@ -227,6 +227,41 @@ Every `intensity`, the key's `azimuth` and `elevation`, and `ambient` are tracks
 
 `public/demo/mv_script_v2_infra.json` is a fifteen-second stress test (0:15 to 0:30 of the VOGUE sample) that plays all of this at once.
 
+### The v3 instruments
+
+**Framing that fits the picture.** A camera pose may name what it is of, and the camera then works out where to look and from how far, every frame, against the picture's width and its height at once, leaving a safe margin at every edge. The same cue holds its subject whole at 1280x720 and at 720x1280, through orbits, kicks and lens changes.
+
+```json
+"framing": { "margin": 0.08 },
+"camera": [
+  { "start": "bar:8", "end": "drop1", "to": { "frame": "machine", "yaw": -0.8, "pitch": 0.26, "fill": 0.78 }, "portrait": { "pitch": 0.46, "margin": 0.04 } },
+  { "start": "drop1", "to": { "frame": "debris", "yaw": -0.8, "pitch": 0.26 }, "orbitSpeed": 0.05 },
+  { "start": "bar:21.5", "end": "bar:23", "to": { "trackPart": "drum", "yaw": -0.85, "pitch": 0.24 }, "ease": "inout" },
+  { "start": "bar:24", "end": "bar:25.25", "to": { "trackPart": "motor", "yaw": -1.1, "pitch": 0.2 }, "ease": "inout" }
+]
+```
+
+| key | |
+| --- | --- |
+| `frame` | the subject: `"machine"` (the whole cabinet), `"exploded"` (the exploded layout), `"debris"` (every loose part, live: the camera backs away as a blast opens and closes in as the parts gather), a part or a list of parts (`["door", "gasket"]`, by their own boxes, where they are now), `{ "box": [lo, hi] }` or `{ "sphere": [x, y, z, r] }` |
+| `fill` | how much of the safe picture the subject takes (1); 0.8 stands a little further back |
+| `margin` | the safe margin for this pose, as a share of the picture (the script's `framing.margin`, 0.1 unless set) |
+| `trackPart` | a part the camera rides on (`drum`, `motor`, `burner`, `blower`, `sock`, or any part name): it looks at where the part is, eased by a critically damped spring that is stepped with the simulation, from the distance that holds a sphere of radius `fit` (the part's own size unless given). A cue from one tracked part to another travels between them |
+| `portrait`, `landscape` | on the cue: keys laid over its poses when the picture is that way up |
+| `subject`, `crop`, `note` | on the cue, for the audit and the cut sheet: what the shot is of when that is not what it frames, that it is cropped on purpose, and a line about it |
+
+A zoom or a lens kick that would push a framed subject out of the picture is held back at the edge of the safe margin. `window.__dryer.framing()` measures the frame that was last drawn: what the shot is of, the share of the picture it spans, and how far it reaches past an edge (zero or less: all of it is in frame). `render_video.mjs --aspect 9:16` (or `--width 720 --height 1280`) renders the vertical cut from the same script.
+
+**The floor's marks.** `"floor": { "grid": false, "scorch": false, "ring": false }` takes the tick marks, the blast's scorch and its shock ring out of the picture. The floor itself is the physics world's and stays: parts land and lie on it as before.
+
+**Beat-stepped time.** `"timeScale": { "keys": [...], "step": [ { "range": ["bar:16.25", "bar:19.5"], "on": "8th" } ] }` holds the simulation still between the steps of a cadence and lets it take, on each step, all the time the scale gave it since the last: slow motion as stop-motion, every jump on the beat, while the camera keeps moving. `on` is a division of the grid (`"bar"`, `"beat"`, `"8th"`, `"16th"`) or a lane of the hit chart (`"kick"`, `"snare"`, …, with `min_vel`, `cooldown`, `every`, `offset` as in a rule's trigger); `spread` shares each step over that many frames. Rules can be triggered on `grid.8th` and `grid.16th` too.
+
+**Chained explosions, held.** A `blast` may carry `"contain": { "radius": 46, "centre": [0, 30, 0], "drag": 1.5 }`: a soft wall the debris cannot leave and air thick enough that it slows and hangs, so with gravity low or off the cloud stays where the camera can hold it. A `shock` (an event, or a rule's action on a lane of the hit chart) is a further explosion in a machine that is already apart: `{ "type": "shock", "power": 1, "origin": [x, y, z] }` pushes every loose part away from the origin (the middle of the cloud unless given) on top of what it was doing, with a smaller fireball and a burst of sparks. Nothing is reset: not the spring, not the spins.
+
+**Labels and colour.** A cue that tracks a part may carry `"label": true`: the part's name is drawn beside it once the camera is nearly there (in a labels-only HUD too). `"hud": { "scale": 2 }` doubles the HUD's cell, so callouts can be read in a 720p video. `tint_flash` is a rule action: `{ "type": "tint_flash", "colors": ["cyan", "red", "amber"], "amount": 0.85, "hold": 0.22 }` puts the picture in one colour for a moment, taking the colours in turn, one per firing.
+
+**Density ramps.** `"asciiDensity": { "interp": "log", "keys": [...] }` moves between keys by ratio, so the grid halves and halves again at an even pace (a straight line from fine to coarse crawls at first and snaps at the end). The renderer no longer steps in brightness on the way: a character between two whole-pixel sizes is drawn from the glyphs of both, in proportion, and the brightness match counts light per unit of canvas rather than per cell. The summary's `densityRate` is the fastest the density changes anywhere in the script, in octaves a second.
+
 ### Exporting it
 
 ```bash
@@ -240,6 +275,7 @@ node scripts/render_video.mjs --out boom.mp4 --audio song.mp4 --audio-data audio
 | `--audio FILE` | muxed into the MP4 as AAC, cut to the same window as the pictures (`--start-sec`, `--duration-sec`) and padded with silence if it runs out first |
 | `--around-boom SEC` | a SEC-second window centred on the climax blast; `--boom N` picks the Nth blast of the show instead (0 is the first) |
 | `--hud full\|clean\|off` | the HUD as on the page, without the transport line and keys (the default for a show), or none |
+| `--aspect W:H` | the picture's shape, `16:9` or `9:16`, instead of (or to derive one of) `--width` and `--height` |
 | `--gpu` | draw on this machine's GPU rather than the software rasteriser: several times faster, the same to the eye, not guaranteed bit-identical across machines |
 | `--out --fps --start-sec --duration-sec --width --height --scale --crf --signals` | as before |
 
@@ -284,7 +320,9 @@ scripts/
   render_video.mjs        deterministic MP4 export, with the song muxed in
   verify.mjs              end-to-end checks
   verify_mv.mjs           checks of the music-video layer
-  cut_sheet.mjs           a timestamped cut sheet of a show: acts, blasts, gravity, time scale, label windows
+  checks_v3.mjs           the v3 checks verify_mv runs: framing in 16:9 and 9:16, tracking, floor, stepped time, shocks, density, the framing audit
+  cut_sheet.mjs           a cut sheet of a show: acts, blasts, gravity, time scale, labels, and every shot with its camera and framing
+  gen_final_cut_v5.py     writes public/demo/mv_script.json, the final cut v5
 public/demo/
   mv_script.json          a worked example of a director's script
   mv_script_v2_infra.json a 15-second stress test of the v2 instruments

@@ -81,6 +81,7 @@ async function boot() {
   bus.on('latch', () => physics.breakLatch());
   bus.on('sock', () => physics.ejectSock());
   bus.on('blast', (e) => { if (physics.triggerBlast(e)) { fx.blast(); rig.onBlast(bus.t); } });   // e: { free, springDelay } for a ballistic blast
+  bus.on('shock', (e) => { const at = physics.shock(e); if (at) fx.shock((e.power ?? 0.5) * (e.refresh ?? 1), at); });   // a further explosion in the debris
   bus.on('reassemble', () => physics.reassemble());
   bus.on('form', () => { if (physics.form()) fx.form(); });
   bus.on('drop', () => physics.dropAll());
@@ -99,7 +100,7 @@ async function boot() {
   function resetSim() { frame = 0; pulls = 0; bus.reset(); physics.reset(); fx.reset(); rig.reset(); }
   function stepSim() {
     if (frame >= endFrame()) resetSim();
-    bus.update(frame); physics.step(bus, bus.timeScale); fx.step(bus, physics.chassis, bus.timeScale); frame++;
+    bus.update(frame); physics.step(bus, bus.timeScale); fx.step(bus, physics.chassis, bus.timeScale); rig.tracker.step(); frame++;
   }
   // Physics has history, so any frame is reached by replaying from the start; the replay is deterministic.
   function seekFrame(n) {
@@ -173,7 +174,7 @@ async function boot() {
   // where a part is in the world right now (the middle of its mesh), for cameras and lights that ride on one
   const WP = new THREE.Vector3();
   function whereIs(name) { const p = machine.byName[name]; if (!p || !p.group) return null; WP.set(p.c[0], p.c[1], p.c[2]); p.group.localToWorld(WP); return [WP.x, WP.y, WP.z]; }
-  rig.locate = whereIs;
+  rig.locate = whereIs; rig.attach(machine);
 
   function resize() {
     const W = Math.max(200, innerWidth), H = Math.max(150, innerHeight), small = Math.min(W, H) < 700;
@@ -185,7 +186,8 @@ async function boot() {
     const want = !cell && +params.get('cols');
     const cwPx = clamp(want ? Math.round((W * dpr) / want) : cell || (small || dpr < 1.5 ? cw0 : Math.max(4, Math.round(cw0 * 0.6))), CELL_MIN, 40), chPx = cwPx * 2;
     // a HUD cell is k picture cells on a side; on a phone it is at least 2, so the buttons can be hit with a finger
-    const k = Math.max(coarse && small ? 2 : 1, Math.round(cw0 / cwPx + 0.15));
+    // (a script may ask for a larger HUD, "hud": { "scale": 2 }, so its labels can be read in a video)
+    const k = Math.max(coarse && small ? 2 : 1, Math.round(cw0 / cwPx + 0.15), director && director.hudScale > 1 ? director.hudScale : 1);
     const cols = Math.floor((W * dpr) / cwPx / k) * k, rows = Math.floor((H * dpr) / chPx / k) * k;
     grid = { cols, rows, PW: cols * 3, PH: rows * 6, topRows: 3 * k, botRows: 3 * k, k };
     view = { dpr, cwPx, chPx, k };
@@ -227,6 +229,13 @@ async function boot() {
       status: physics.bodies.length + ' BODIES  ' + physics.constraints.alive() + ' JOINTS  ' + physics.loose() + ' LOOSE' + (h ? '  HOLDING ' + (h.part.sl || 'PART') : '') };
   }
 
+  // the name tag for a part, where it is on the picture now (HUD cells), or null when it is out of frame
+  function tagFor(name) {
+    const p = name && machine.byName[name], w = p && whereIs(name); if (!w) return null;
+    const c = rig.project(w), x = Math.round(c.x / 3 / grid.k), y = Math.round(c.y / 6 / grid.k), hc = grid.cols / grid.k, hr = grid.rows / grid.k;
+    return c.z > 1 && x > 1 && y > 3 && x < hc - 2 && y < hr - 3 ? { x, y, text: title(p) } : null;
+  }
+
   // alpha: how far the picture is between the last two steps (1 = exactly the state after the last step)
   function render(alpha = 1) {
     const t0 = performance.now(), t = Math.max(0, (frame - 1 + alpha) / FPS), v = bus.values;
@@ -253,7 +262,7 @@ async function boot() {
       tone: look ? [look.contrast, look.gamma, look.pivot] : null, fx: look ? { invert: look.invert, tear: look.tear, seed: frame, tint: look.tint, tintAmount: look.tintAmount } : null });
     const play = inPlay();
     hud.draw({ t, paused, bus, rig, physics, screwCount: machine.screwCount, run: play ? (sandbox.stage === 'run' ? runOf(sandbox.w) : 1) : undefined, ui: uiState(),
-      only: dir && dir.hudOnly ? 'labels' : null, callouts: dir ? dir.callouts(t) : null, clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { ...dir.act(t), minimal: dir.minimal, dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
+      only: dir && dir.hudOnly ? 'labels' : null, callouts: dir ? dir.callouts(t) : null, tag: dir ? tagFor(dir.tagAt(t)) : null, clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { ...dir.act(t), minimal: dir.minimal, dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
     renderMs = renderMs * 0.9 + (performance.now() - t0) * 0.1;
   }
 
@@ -273,6 +282,7 @@ async function boot() {
       hold: physics.hold ? physics.hold.part.name : null, loose: physics.loose(), camera: rig.params(), cameraFree: !!rig.free,
       // what the director's instruments are doing on the frame that was last drawn
       gravityScale: physics.gScale, springs: physics.blast.engaged(), hudCells: hud.ch.reduce((n, c) => n + (c ? 1 : 0), 0),
+      stepped: directing() && frame > 0 ? director.stepOn[Math.min(director.frames - 1, frame - 1)] : 0, shocks: fx.shocks, contain: physics.blast.contain ? physics.blast.contain.r : 0, floor: { ...fx.show }, portrait: !!rig.portrait,
       look: shown.look, lights: shown.lights, emissive: shown.lit, fields: bus.fields, jolts: physics.jolts.size, spin: [c.boostDrum, c.boostMotor] };
   }
   // the frame as plain text: picture cells, with the HUD on top where the two share a grid
@@ -348,7 +358,7 @@ async function boot() {
     if (director) director.restore();
     Object.assign(TL, TL0);
     director = next; show = src ? { ...src } : null;
-    bus.setDriver(director); showDriver = bus.driver;
+    bus.setDriver(director); showDriver = bus.driver; fx.setFloor(director ? director.floor : null);
     resize(); resetSim(); paused = !!audio || paused; render();
     return director ? director.summary() : null;
   }
@@ -404,6 +414,11 @@ async function boot() {
     bodyNames: () => physics.bodies.map((p) => p.name),
     groupParts,                                                 // the part names a group spec stands for: 'fasteners', 'top', ['drum', 'motor'], 'all'
     impulse(e) { return physics.groupImpulse(e); },              // a jolt / rattle / twist / spin on a group, by hand (see PhysicsWorld.groupImpulse)
+    // how the shot that was last drawn holds its subject: { subject, kind, clip, cover: [w, h], box } (see CameraRig.audit).
+    // With no argument the subject is the shot's own (the whole dryer, part by part, unless the cue frames or tracks
+    // something smaller); 'dryer' asks about the whole dryer whatever the shot is of.
+    framing(of) { const t = Math.max(0, (frame - 1) / FPS), s = directing() && of !== 'dryer' ? director.subjectAt(t, rig) : { name: 'dryer', kind: 'whole', sub: rig.dryer() }; return { subject: s.name, kind: s.kind, crop: !!s.crop, ...rig.audit(s.sub) }; },
+    shots: () => (director ? director.shots(rig) : []),
     locate: (name) => whereIs(name), project: (p) => rig.project(p),   // a part's place in the world, and a world point's place on the picture (samples: 3 across and 6 down per character)
     play() { paused = false; if (audio && directing()) return audio.play(); }, pause() { paused = true; if (audio) audio.pause(); },
     // --- the music video ---

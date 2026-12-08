@@ -25,7 +25,8 @@ export class Effects {
     const fp = [], fl = [];
     for (let x = -96; x <= 96; x += 12) for (let z = -96; z <= 96; z += 12) { fp.push(x - 1.4, 0, z, x + 1.4, 0, z, x, 0, z - 1.4, x, 0, z + 1.4); fl.push(0.26, 0.26, 0.26, 0.26); }
     const fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3)); fg.setAttribute('lum', new THREE.Float32BufferAttribute(fl, 1));
-    const floor = new THREE.LineSegments(fg, lineMaterial(shared)); floor.layers.set(LAYER.LINE); scene.add(floor);
+    const floor = this.floor = new THREE.LineSegments(fg, lineMaterial(shared)); floor.layers.set(LAYER.LINE); scene.add(floor);
+    this.show = { grid: true, scorch: true, ring: true };
     // puffs
     const pg = this.puffGeo = new THREE.InstancedBufferGeometry();
     pg.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); pg.setIndex([0, 1, 2, 0, 2, 3]);
@@ -36,8 +37,18 @@ export class Effects {
     this.reset();
   }
 
-  reset() { this.rng = mulberry32(0xf1a5e); this.sparks = []; this.puffs = []; this.blastAge = -1; this.formAge = -1; this.flash = 0; this.flashAge = 0; this.smokeAcc = 0; this.arcN = 0; this.sparkCount = 0; }
+  reset() { this.rng = mulberry32(0xf1a5e); this.sparks = []; this.puffs = []; this.blastAge = -1; this.formAge = -1; this.flash = 0; this.flashAge = 0; this.smokeAcc = 0; this.arcN = 0; this.sparkCount = 0; this.shocks = 0; }
 
+  // what is drawn on the floor: { grid, scorch, ring }, each true unless false; nothing puts all three back.
+  // Only the drawing changes: the floor the parts land on is the physics world's, and stays.
+  setFloor(f) { this.show = { grid: !f || f.grid !== false, scorch: !f || f.scorch !== false, ring: !f || f.ring !== false }; this.floor.visible = this.show.grid; }
+  // a further explosion in the debris: a smaller fireball and a burst of sparks at `at`, and a share of the flash
+  shock(power = 0.5, at = [0, 30, 0]) {
+    const r = this.rng, n = Math.round(70 * Math.min(2, power)), m = Math.round(10 * Math.min(2, power)); this.flash = Math.max(this.flash, Math.min(0.4, 0.26 * power)); this.flashAge = Math.max(0, -Math.log(Math.max(this.flash, 0.01)) / 7);
+    for (let i = 0; i < n; i++) { const a = r() * TAU, e = (r() * 2 - 1) * 1.4, sp = (40 + 110 * r()) * Math.sqrt(power); this.sparks.push({ p: at.slice(), v: [Math.cos(a) * Math.cos(e) * sp, Math.sin(e) * sp + 12, Math.sin(a) * Math.cos(e) * sp], age: 0, life: 0.4 + 1.1 * r(), drag: 1.8, g: -30 }); }
+    for (let i = 0; i < m && this.puffs.length < MAX_PUFF; i++) { const a = r() * TAU, e = (r() * 2 - 1) * 1.2, sp = (18 + 50 * r()) * Math.sqrt(power); this.puffs.push({ p: at.slice(), v: [Math.cos(a) * Math.cos(e) * sp, Math.sin(e) * sp, Math.sin(a) * Math.cos(e) * sp], age: 0, life: 6, fire: true, seed: r() * 64 }); }
+    this.sparkCount += n; this.shocks = (this.shocks || 0) + 1;
+  }
   // --- emitters ---
   // a few sparks where a part was pulled off its mount
   sparkAt(p, n = 10) {
@@ -108,9 +119,9 @@ export class Effects {
     }
     if (this.blastAge >= 0) {
       const a = Math.max(0, this.blastAge - back), f = Math.min(1, a * 8) * (1 - sm(TL.T_RE + 3, TL.T_END, t));
-      for (let i = 0; i < 28; i++) { const an = (i / 28) * TAU + sh(i) * 0.1, r0 = 5 + 4 * hash(i + 1), r1 = 14 + 22 * hash(i + 2); seg(r0 * Math.cos(an), 0.02, r0 * Math.sin(an), r1 * Math.cos(an), 0.02, r1 * Math.sin(an), 0.42 * f); }
+      if (this.show.scorch) for (let i = 0; i < 28; i++) { const an = (i / 28) * TAU + sh(i) * 0.1, r0 = 5 + 4 * hash(i + 1), r1 = 14 + 22 * hash(i + 2); seg(r0 * Math.cos(an), 0.02, r0 * Math.sin(an), r1 * Math.cos(an), 0.02, r1 * Math.sin(an), 0.42 * f); }
       const R = 10 + 170 * (1 - Math.exp(-a * 2.6)), rl = 0.9 * Math.exp(-a * 2.2);
-      if (rl > 0.02) for (let i = 0; i < 72; i++) { const a0 = (i / 72) * TAU, a1 = ((i + 1) / 72) * TAU; seg(R * Math.cos(a0), 0.05, R * Math.sin(a0), R * Math.cos(a1), 0.05, R * Math.sin(a1), rl); }
+      if (rl > 0.02 && this.show.ring) for (let i = 0; i < 72; i++) { const a0 = (i / 72) * TAU, a1 = ((i + 1) / 72) * TAU; seg(R * Math.cos(a0), 0.05, R * Math.sin(a0), R * Math.cos(a1), 0.05, R * Math.sin(a1), rl); }
     }
     // dashed centre line through the exploded stack
     const apart = Math.max(this.blastAge, this.formAge), fa = apart >= 0 ? sm(2.5, 5.4, apart) * (1 - sm(TL.T_RE, TL.T_RE + 1, t)) * (this.axis ?? 1) : 0;

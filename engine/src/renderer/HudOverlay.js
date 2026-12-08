@@ -148,6 +148,7 @@ export class HudOverlay {
     this.ch.fill(0); this.g.fill(0); this.bands = []; this.hit = [];
     if (state.only === 'labels' && !(ui && ui.play)) {
       const c = state.callouts; if (c && c.fade > 0) this.callouts(c.age, c.fade, rig, c.only || null);
+      if (state.tag) this.tag(state.tag);                       // the name of the part a labelled shot is of
       if (ui && ui.help) this.box(ui.help);                     // asked for by hand; never in an export
       this.paint(); return;
     }
