@@ -113,7 +113,7 @@ export class Effects {
       if (rl > 0.02) for (let i = 0; i < 72; i++) { const a0 = (i / 72) * TAU, a1 = ((i + 1) / 72) * TAU; seg(R * Math.cos(a0), 0.05, R * Math.sin(a0), R * Math.cos(a1), 0.05, R * Math.sin(a1), rl); }
     }
     // dashed centre line through the exploded stack
-    const apart = Math.max(this.blastAge, this.formAge), fa = apart >= 0 ? sm(2.5, 5.4, apart) * (1 - sm(TL.T_RE, TL.T_RE + 1, t)) : 0;
+    const apart = Math.max(this.blastAge, this.formAge), fa = apart >= 0 ? sm(2.5, 5.4, apart) * (1 - sm(TL.T_RE, TL.T_RE + 1, t)) * (this.axis ?? 1) : 0;
     if (fa > 0.01) {
       const c = STACK.map((nm) => this.machine.byName[nm].group.localToWorld(new THREE.Vector3(...this.machine.byName[nm].c)));
       for (let i = 0; i < c.length - 1; i++) for (let k = 0; k < 12; k += 2) { const u = c[i].clone().lerp(c[i + 1], k / 12), w = c[i].clone().lerp(c[i + 1], (k + 1.1) / 12); seg(u.x, u.y, u.z, w.x, w.y, w.z, 0.5 * fa); }

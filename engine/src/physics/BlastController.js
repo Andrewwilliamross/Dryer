@@ -24,7 +24,7 @@ export class BlastController {
   constructor(R, bodies, freeBody, resolve = null) {
     this.R = R; this.bodies = bodies; this.freeBody = freeBody; this.mode = 'idle'; this.age = 0;
     this.resolve = resolve; this.sets = new Map();   // group spec -> Set of parts
-    this.theta = 0; this.clock = 0;                  // how far the swirl has turned, and the wave's own time
+    this.theta = 0; this.clock = 0; this.springAt = 0;                  // how far the swirl has turned, and the wave's own time
     this.centre = [0, 22, 0];                        // of the exploded view: where radial pushes point from
   }
   members(spec) {
@@ -62,7 +62,10 @@ export class BlastController {
     return tg;
   }
 
-  trigger(chassis, keep) {
+  // opts.free: no spring at all, the parts fly and fall as thrown until form() or reassemble() is called;
+  // opts.springDelay: the spring that gathers them into the exploded view waits this many seconds (of the parts'
+  // own time, so slow motion stretches it). Without either, the spring starts to take hold after a third of a second.
+  trigger(chassis, keep, opts = null) {
     for (const p of this.bodies) {
       if (held(p, keep)) continue;
       const b = p.body;
@@ -73,7 +76,10 @@ export class BlastController {
       b.setLinearDamping(0.45); b.setAngularDamping(0.05);
     }
     this.mode = 'explode'; this.age = 0;
+    this.springAt = opts && opts.free ? Infinity : opts && opts.springDelay > 0 ? +opts.springDelay : 0;
   }
+  // how far the exploded view's spring has taken hold, 0..1 (1 while reassembling or whole)
+  engaged() { return this.mode === 'explode' ? sm(0.35, 2.2, this.age - (this.springAt || 0)) : 1; }
 
   // The exploded view without the explosion: everything is let go and floats out to its place. When the machine
   // is already apart, this calls back whatever was carried off or dropped.
@@ -82,7 +88,8 @@ export class BlastController {
       if (held(p, keep)) continue;
       this.freeBody(p); p.hand = p.solid = false; p.body.setLinearDamping(0.45); p.body.setAngularDamping(0.05);
     }
-    if (this.mode !== 'explode') { this.mode = 'explode'; this.age = 0.35; }
+    if (this.mode !== 'explode') { this.mode = 'explode'; this.age = 0.35; this.springAt = 0; }
+    else if (this.age - (this.springAt || 0) < 0.35) this.springAt = this.age - 0.35;   // parts still in free flight: the spring takes hold now
   }
 
   reassemble() {
@@ -94,7 +101,7 @@ export class BlastController {
     if (this.mode === 'idle') return;
     this.age += dt;
     const explode = this.mode === 'explode';
-    const gAll = explode ? sm(0.35, 2.2, this.age) : 1;
+    const gAll = explode ? sm(0.35, 2.2, this.age - (this.springAt || 0)) : 1;
     // --- force fields on the exploded view
     const F = explode && fields ? fields : null, sw = F && F.swirl, turning = sw && sw.s ? sw.s * (sw.speed ?? 0.6) : 0;
     if (turning) this.theta += turning * dt;

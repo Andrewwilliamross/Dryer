@@ -40,6 +40,13 @@ export function groupParts(spec) {
   return out;
 }
 export const groupOf = (name) => GROUP_OF[name] || null;
+// the same, for a list that is meant part by part: where a name is both a part and a group ("drum", "motor",
+// "blower", "burner", "harness"), it is the one part
+export function partNames(spec) {
+  const out = [];
+  for (const s of Array.isArray(spec) ? spec : [spec]) { const l = GROUP_OF[s] ? [s] : groupParts(s); if (!l) return null; for (const n of l) if (!out.includes(n)) out.push(n); }
+  return out;
+}
 
 // stamp every part with its group, and index the machine by group
 export function tagGroups(machine) {

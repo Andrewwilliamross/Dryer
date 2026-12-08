@@ -14,6 +14,7 @@
 //                                   fire('form') fire('drop') fire('rearm'): the exploded view without a blast, the
 //                                   exploded view let fall, and the machine whole again mid-song
 //   timeScale                       simulation seconds per second of the show (1 unless a director scripts it)
+//   gravity                         how hard things fall this frame, as a multiple of normal (1 unless a director scripts it)
 //   fields                          force fields playing on the exploded view this frame (null unless a director scripts them)
 //   fire('group_impulse', {...})    a jolt, rattle, twist or spin burst on a named group of parts
 //
@@ -83,7 +84,7 @@ export class SignalBus {
   }
   reset() {
     for (const k of CHANNELS) this.values[k] = k === 'brightness' ? 0.5 : 0;
-    this.values.phase = 0; this.t = 0; this.frame = 0; this.faults = []; this.prevSnare = 0; this.timeScale = 1; this.fields = null;
+    this.values.phase = 0; this.t = 0; this.frame = 0; this.faults = []; this.prevSnare = 0; this.timeScale = 1; this.fields = null; this.gravity = 1;
     this.driver.reset();
   }
 
@@ -111,6 +112,8 @@ export class SignalBus {
     this.timeScale = this.driver.timeScale ? this.driver.timeScale(frame) : 1;
     // force fields on the exploded view for this frame (see BlastController); likewise only a director's
     this.fields = this.driver.fields ? this.driver.fields(frame) : null;
+    // gravity as a multiple of the room's own: 0 floats, 1 is normal, 2 slams (1 unless a director scripts it)
+    this.gravity = this.driver.gravity ? this.driver.gravity(frame) : 1;
     for (const k of CHANNELS) this.values[k] = clamp(k in this.override ? this.override[k] : v[k] ?? 0, 0, 1);
     this.values.phase = phaseOf(this.t);
     // a snare hit is also a spark trigger, so percussion works with no explicit events

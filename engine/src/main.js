@@ -80,7 +80,7 @@ async function boot() {
   bus.on('screw', () => physics.popScrew());
   bus.on('latch', () => physics.breakLatch());
   bus.on('sock', () => physics.ejectSock());
-  bus.on('blast', () => { if (physics.triggerBlast()) { fx.blast(); rig.onBlast(bus.t); } });
+  bus.on('blast', (e) => { if (physics.triggerBlast(e)) { fx.blast(); rig.onBlast(bus.t); } });   // e: { free, springDelay } for a ballistic blast
   bus.on('reassemble', () => physics.reassemble());
   bus.on('form', () => { if (physics.form()) fx.form(); });
   bus.on('drop', () => physics.dropAll());
@@ -245,14 +245,15 @@ async function boot() {
     if (hudEl.dataset.inv !== (look && look.invert > 0.5 ? '1' : '')) { hudEl.dataset.inv = look && look.invert > 0.5 ? '1' : ''; hudEl.style.filter = hudEl.dataset.inv ? 'invert(1)' : ''; }   // the HUD goes black on white with the picture
     ascii.setDensity(density ?? (dir ? dir.density(t) : 1), glyphsFor);
     const h = physics.hold;
+    fx.axis = physics.blast.engaged();                       // the exploded view's centre line belongs to the view, not to parts in flight
     fx.sync(t, alpha, h && h.stretch > 0.5 ? [h.anchor, h.target] : null);
     const fc = rig.project([0, 16, 0]);
     const fillK = (lerp(lerp(0.62, 0.46, sm(TL.T_BOOM, TL.T_BOOM + 2, t)), 0.3, sm(TL.T_TOUR, TL.T_TOUR + 2, t)) + 0.32 * sm(TL.T_RE + 0.5, TL.T_RE + 3.5, t)) * (1 - 0.2 * v.air);
-    ascii.render(scene, camera, { lights, corePos, coreGlow, fadeA: pose.fadeA, fadeB: pose.fadeB, fillK: fillK + (look ? look.fill : 0), gain: 0.75 + 0.5 * v.brightness + (look ? look.gain : 0), flash: [fc.x, fc.y, fx.flash],
+    ascii.render(scene, camera, { lights, corePos, coreGlow, fadeA: pose.fadeA, fadeB: pose.fadeB, fillK: fillK + (look ? look.fill : 0), gain: (0.75 + 0.5 * v.brightness + (look ? look.gain : 0)) * (look ? look.fade : 1), flash: [fc.x, fc.y, fx.flash * (look ? look.fade : 1)],
       tone: look ? [look.contrast, look.gamma, look.pivot] : null, fx: look ? { invert: look.invert, tear: look.tear, seed: frame, tint: look.tint, tintAmount: look.tintAmount } : null });
     const play = inPlay();
     hud.draw({ t, paused, bus, rig, physics, screwCount: machine.screwCount, run: play ? (sandbox.stage === 'run' ? runOf(sandbox.w) : 1) : undefined, ui: uiState(),
-      clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { ...dir.act(t), minimal: dir.minimal, dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
+      only: dir && dir.hudOnly ? 'labels' : null, callouts: dir ? dir.callouts(t) : null, clean: hudMode !== 'full' && !play, glitch: look ? look.glitch : 0, song: dir ? { ...dir.act(t), minimal: dir.minimal, dur: dir.duration, marks: dir.marks(), scale: bus.timeScale, audio: !!audio, behind: audio ? Math.round(audio.currentTime * FPS) - frame : 0 } : null });
     renderMs = renderMs * 0.9 + (performance.now() - t0) * 0.1;
   }
 
@@ -271,6 +272,7 @@ async function boot() {
       mode: play ? 'play' : 'show', stage: play ? sandbox.stage : null, wear: play ? sandbox.w : bus.values.stress, gravity: physics.gravity, timeScale, dpr: view.dpr, hudK: grid.k,
       hold: physics.hold ? physics.hold.part.name : null, loose: physics.loose(), camera: rig.params(), cameraFree: !!rig.free,
       // what the director's instruments are doing on the frame that was last drawn
+      gravityScale: physics.gScale, springs: physics.blast.engaged(), hudCells: hud.ch.reduce((n, c) => n + (c ? 1 : 0), 0),
       look: shown.look, lights: shown.lights, emissive: shown.lit, fields: bus.fields, jolts: physics.jolts.size, spin: [c.boostDrum, c.boostMotor] };
   }
   // the frame as plain text: picture cells, with the HUD on top where the two share a grid

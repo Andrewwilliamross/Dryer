@@ -273,6 +273,33 @@ else if (src.audioData && src.audioData.hit_chart) {
     `glitch_pulse tears rows of characters sideways and nothing else: ${post.tear.torn} of ${post.tear.rows} rows displaced, each by a whole number of characters (${post.tear.shifts.join(', ')}), the characters themselves untouched, and the picture clean again once it has passed`);
   ok(post.mono && post.tint.lit > 1000 && post.tint.r > post.tint.g * 1.2 && post.tint.g > post.tint.b * 1.5, `monochrome unless asked: R = G = B on every pixel without a tint; with tintAmount 1 and "amber" the lit pixels average ${post.tint.r.toFixed(0)} / ${post.tint.g.toFixed(0)} / ${post.tint.b.toFixed(0)}`);
 
+  // --- 7b. the three additions for the final cut: a labels-only HUD, a gravity track, ballistic blasts
+  const lab = await D(({ mk }) => { const v = window.__v2, d = window.__dryer, hudPx = () => { const h = document.getElementById('hud'), p = h.getContext('2d').getImageData(0, 0, h.width, h.height).data; let n = 0; for (let i = 3; i < p.length; i += 4) if (p[i]) n++; return n; };
+    v.load({ ...mk, hud: { mode: 'labels_only', labels: [{ range: [10, 14], parts: ['drum', 'motor', 'door'] }] } }); d.setHud('clean');
+    const at = (f) => { const s = d.stepFrame(f); return { cells: s.hudCells, px: hudPx(), text: d.text().join('\n') }; }, out = { before: at(300), during: at(720), after: at(900) };
+    v.load(mk); d.setHud('clean'); out.full = at(720); d.setHud('off'); return out; }, { mk: apart() });
+  if (a.debug) console.log(JSON.stringify({ lab: Object.fromEntries(Object.entries(lab).map(([k, x]) => [k, { cells: x.cells, px: x.px, hits: ['DRUM + BAFFLES', 'DRIVE MOTOR', 'DOOR ASSY', 'TUMBLE DRYER', 'PHASE', 'GAS VALVE', 'FIG.1'].filter((w) => x.text.includes(w)) }])) }));
+  ok(lab.before.cells === 0 && lab.before.px === 0 && lab.after.cells === 0 && lab.after.px === 0 && /DRUM \+ BAFFLES/.test(lab.during.text) && /DRIVE MOTOR/.test(lab.during.text) && /DOOR ASSY/.test(lab.during.text)
+    && !/TUMBLE DRYER|PHASE|GAS VALVE|FIG\.1/.test(lab.during.text) && /TUMBLE DRYER/.test(lab.full.text) && lab.during.cells < lab.full.cells * 0.5,
+    `"hud": { "mode": "labels_only" } leaves the frame empty of text (${lab.before.px} HUD pixels outside a label window) and draws only the callouts asked for inside one: ${lab.during.cells} cells for drum, motor and door, no header, phase, telemetry or timeline (${lab.full.cells} cells in the full HUD)`);
+  const bl = await D(({ mk }) => { const v = window.__v2, d = window.__dryer, height = () => { const b = v.bodies(), n = Object.keys(b); return n.reduce((s, k) => s + b[k][1], 0) / n.length; };
+    const run = (extra, frames) => { v.load({ ...mk, ...extra }); return frames.map((f) => { const s = d.stepFrame(f); return { y: height(), settled: s.settled, springs: s.springs, g: s.gravityScale, mode: s.blastMode, joints: s.jointsAlive, err: s.targetError, low: s.lowestBody }; }); };
+    const B = (o) => [{ at: 3, type: 'blast', ...o }], F = [216, 480];
+    return { caught: run({ events: B({}) }, F), free: run({ events: B({ free: true }) }, F), late: run({ events: B({ springDelay: 2 }) }, [270, 600]),
+      float: run({ events: B({ free: true }), tracks: { gravity: 0 } }, F), heavy: run({ events: B({ free: true }), tracks: { gravity: 2 } }, F),
+      slam: run({ events: B({ free: true }), tracks: { gravity: { keys: [{ t: 0, v: 0 }, { t: 6, v: 0 }, { t: 6.02, v: 1.8, ease: 'step' }] } } }, [359, 420]),
+      formed: run({ events: [...B({ free: true }), { at: 6, type: 'form' }] }, [350, 720]), home: run({ events: [...B({ free: true }), { at: 6, type: 'reassemble' }, { at: 12, type: 'rearm' }] }, [350, 715, 726]),
+      whole: run({ events: [], tracks: { gravity: 0 } }, [300]) }; }, { mk: whole({ camera: [{ start: 0, to: 'debris' }] }) });
+  if (a.debug) console.log(JSON.stringify(bl));
+  ok(bl.caught[1].springs === 1 && bl.caught[1].settled > 0.85 && bl.free[1].springs === 0 && bl.free[1].settled < 0.15 && bl.free[1].y < 6 && bl.free[1].low > -0.6 && bl.free[0].y > bl.free[1].y + 3,
+    `a blast with "free": true is ballistic: no spring takes hold (${bl.free[1].springs}), the parts rise to a mean height of ${bl.free[0].y.toFixed(1)} and are on the floor 5 s later (${bl.free[1].y.toFixed(1)}), where the plain blast has ${(bl.caught[1].settled * 100).toFixed(0)}% of them in the exploded view`);
+  ok(bl.late[0].springs === 0 && bl.late[1].springs === 1 && bl.late[1].settled > 0.8 && bl.formed[0].springs === 0 && bl.formed[1].settled > 0.85,
+    `"springDelay": 2 lets them fly for two seconds first and then gathers them (${(bl.late[1].settled * 100).toFixed(0)}% in place), and a form after a free blast lifts them off the floor into the exploded view (${(bl.formed[1].settled * 100).toFixed(0)}%)`);
+  ok(bl.home[0].mode === 'explode' && bl.home[1].mode === 'reassemble' && bl.home[1].err < 0.5 && bl.home[2].joints === 39 && bl.home[2].mode === 'idle',
+    `reassemble takes the parts straight from the floor of a free blast back into the machine (worst error ${bl.home[1].err.toFixed(3)} units before the rearm, ${bl.home[2].joints} joints after it)`);
+  ok(bl.float[1].g === 0 && bl.heavy[0].g === 2 && bl.float[1].y > bl.free[1].y + 20 && bl.heavy[0].y < bl.free[0].y - 1 && bl.slam[0].g === 0 && Math.abs(bl.slam[1].g - 1.8) < 1e-6 && bl.slam[0].y > 30 && bl.slam[1].y < bl.slam[0].y - 10 && bl.whole[0].joints === 39,
+    `the gravity track is the room's gravity: at 0 the debris of a free blast keeps drifting (mean height ${bl.float[1].y.toFixed(0)} after 5 s against ${bl.free[1].y.toFixed(1)} at 1), at 2 it comes down sooner, and a step from 0 to 1.8 slams what was floating at ${bl.slam[0].y.toFixed(0)} down to ${bl.slam[1].y.toFixed(0)} in a second; a whole machine does not care (39 joints at 0 g)`);
+
   // --- 8. all of it together, in the stress-test script: the same frame is the same frame
   const infra = json('public/demo/mv_script_v2_infra.json');
   const det = await D((script) => { const v = window.__v2, d = window.__dryer, s = v.load(script), pts = [920, 1009, 1100, 1290, 1390, 1500, 1700];

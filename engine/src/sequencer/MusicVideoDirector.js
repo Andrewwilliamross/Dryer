@@ -29,19 +29,19 @@
 import { TL, FPS } from '../core/timeline.js';
 import { clamp, lerp, sm, hash, TAU } from '../core/math.js';
 import { CHANNELS } from './SignalBus.js';
-import { groupParts, GROUP_NAMES } from '../parts/Groups.js';
+import { groupParts, partNames, GROUP_NAMES } from '../parts/Groups.js';
 import { STOCK as RIG, KEY_DIR } from '../renderer/LightRig.js';
 
 const FAR = 1e6, LAB = 5.4, IDLE_BASS = 0.08;
 const BUS_ACTIONS = ['blast', 'form', 'drop', 'reassemble', 'rearm', 'spark', 'screw', 'latch', 'sock', 'fault', 'group_impulse'];
 // compiled into per-frame envelopes rather than fired: what they do is a function of the frame number alone
 const FX_ACTIONS = ['light_pulse', 'highlight_group', 'highlight_part', 'force_field_pulse', 'camera_roll_kick', 'invert_flash', 'glitch_pulse', 'fov_kick'];
-const ACTIONS = [...BUS_ACTIONS, 'camera_cut', 'camera_orbit_kick', 'time_scale_dip', 'density_pulse', ...FX_ACTIONS];
+const ACTIONS = [...BUS_ACTIONS, 'camera_cut', 'camera_orbit_kick', 'time_scale_dip', 'density_pulse', 'gravity_pulse', ...FX_ACTIONS];
 const LANES = ['kick', 'snare', 'hihat', 'bass_note', 'vocal_chop', 'perc_stab'];
 const FIELDS = ['radial_pulse', 'orbital_swirl', 'vertical_wave'];
-const LIGHTS = ['strobe', 'key', 'rim', 'core', 'ambient'];
+const LIGHTS = ['strobe', 'key', 'rim', 'core', 'ambient', 'azimuth', 'elevation'];
 // the keyframed looks: name -> [neutral, least, most]
-const LOOKS = { contrast: [1, 0.2, 4], gamma: [1, 0.3, 3], fov: [1, 0.3, 3], roll: [0, -6.3, 6.3], tintAmount: [0, 0, 1], invert: [0, 0, 1], glitch: [0, 0, 1] };
+const LOOKS = { contrast: [1, 0.2, 4], gamma: [1, 0.3, 3], fov: [1, 0.3, 3], roll: [0, -6.3, 6.3], tintAmount: [0, 0, 1], invert: [0, 0, 1], glitch: [0, 0, 1], fade: [1, 0, 1] };
 const TINTS = { amber: [1, 0.72, 0.22], red: [1, 0.3, 0.2], cyan: [0.55, 0.95, 1], blue: [0.5, 0.7, 1], green: [0.55, 1, 0.6], white: [1, 1, 1] };
 // pools of shots for camera_cut: { "pool": "macro" } takes them in turn, one per firing
 const POOLS = { macro: ['macro_motor', 'macro_blower', 'macro_burner', 'macro_sock', 'macro_screws'], closeups: ['closeup_drum', 'closeup_door', 'closeup_panel'],
@@ -114,7 +114,7 @@ export class MusicVideoDirector {
     this.signals = new Map();
 
     // --- events: the script's own, then whatever the rules fire
-    const ev = [], cuts = [], kicks = [], dips = [], pulses = [], fx = [];
+    const ev = [], cuts = [], kicks = [], dips = [], pulses = [], fx = [], gravs = [];
     this.chartSignals = new Map();
     const push = (t, type, data, where) => {
       if (!ACTIONS.includes(type)) throw new Error(`${where}: unknown action "${type}" (one of ${ACTIONS.join(', ')})`);
@@ -123,6 +123,7 @@ export class MusicVideoDirector {
       else if (type === 'camera_orbit_kick') kicks.push({ t, dyaw: 0, dpitch: 0, zoom: 1, dur: 0.4, ...data });
       else if (type === 'time_scale_dip') dips.push({ t, to: 0.2, attack: 0.05, hold: 0.25, release: 0.5, ...data });
       else if (type === 'density_pulse') pulses.push({ t, attack: 0.03, hold: 0.05, release: 0.4, ...data });
+      else if (type === 'gravity_pulse') gravs.push({ t, to: 0, attack: 0.05, hold: 0.3, release: 0.4, ...data });
       else if (FX_ACTIONS.includes(type)) fx.push({ t, type, where, ...data });
       else if (type === 'group_impulse') {
         // settled here, so the event that reaches the physics says exactly what to do: which parts, how hard, which way
@@ -180,11 +181,20 @@ export class MusicVideoDirector {
     // "hud": { "telemetry": "minimal" } leaves the telemetry lines out; the title, the act and phase, the fault log,
     // the callouts and the timeline stay
     this.minimal = !!S.hud && S.hud.telemetry === 'minimal';
+    // "hud": { "mode": "labels_only" } draws nothing but part callouts, and those only inside the windows it lists:
+    // "labels": [ { "range": [a, b], "parts": [names], "fade": 0.5 } ] (parts left out: every callout)
+    this.hudOnly = !!S.hud && S.hud.mode === 'labels_only';
+    if (S.hud && !['full', 'labels_only', undefined].includes(S.hud.mode)) W('hud.mode is "full" or "labels_only"');
+    this.labelWindows = ((S.hud && S.hud.labels) || []).map((w, i) => {
+      const r = Array.isArray(w) ? w : w.range, where = `hud.labels[${i}]`; if (!Array.isArray(r)) throw new Error(`${where}: a label window needs a range, [from, to]`);
+      const parts = !Array.isArray(w) && w.parts ? partNames(w.parts) : null; if (!Array.isArray(w) && w.parts && !parts) throw new Error(`${where}.parts names no part or group`);
+      return { a: this.time(r[0], where), b: this.time(r[1], where), fade: Math.max(1e-3, (!Array.isArray(w) && w.fade) || 0.5), only: parts ? new Set(parts) : null };
+    });
     if (S.hud && !['full', 'minimal', undefined].includes(S.hud.telemetry)) W('hud.telemetry is "full" or "minimal"');
 
     // --- stress, then the nine channels
     const tr = S.tracks || {};
-    for (const k in tr) if (!['timeScale', 'asciiDensity', 'stress', ...Object.keys(LOOKS)].includes(k)) W(`unknown track "${k}" (timeScale, asciiDensity, stress, ${Object.keys(LOOKS).join(', ')})`);
+    for (const k in tr) if (!['timeScale', 'asciiDensity', 'stress', 'gravity', ...Object.keys(LOOKS)].includes(k)) W(`unknown track "${k}" (timeScale, asciiDensity, stress, gravity, ${Object.keys(LOOKS).join(', ')})`);
     // a stress track replaces the wear the cycles work out for themselves, unless it says "base": "auto", in which
     // case its keys, lfo and mod are laid over that wear (to push a build-up harder with the music, say)
     const stress = tr.stress ? this.curve(tr.stress, 0, 'tracks.stress', 0, 1, tr.stress.base === 'auto' ? this.autoStress() : null) : own && this.cycles.length === 1 && this.has('track.stress') ? this.signal('track.stress') : this.autoStress();
@@ -195,6 +205,9 @@ export class MusicVideoDirector {
     this.ts = this.curve(tr.timeScale, 1, 'tracks.timeScale', 0, 4);
     for (const d of dips) this.envelope(d, (i, e) => { this.ts[i] *= lerp(1, clamp(+d.to, 0, 4), e); });
     for (let i = 0; i < N; i++) if (this.ts[i] < 1e-3) this.ts[i] = 0;
+    // gravity, as a multiple of normal: 0 is weightless, 1 normal, 1.5 to 2 a slam
+    this.grav = this.curve(tr.gravity, 1, 'tracks.gravity', 0, 4);
+    for (const g of gravs) this.envelope(g, (i, e) => { this.grav[i] = lerp(this.grav[i], clamp(+g.to, 0, 4), e); });
     this.dens = this.curve(tr.asciiDensity, 1, 'tracks.asciiDensity', 0.05, 4);
     for (const p of pulses) this.envelope(p, (i, e) => { this.dens[i] = p.to !== undefined ? lerp(this.dens[i], +p.to, e) : this.dens[i] * lerp(1, p.amount ?? 0.4, e); });
     const M = this.modSpec = {}; for (const k in MODS) { const m = (S.mods || {})[k]; M[k] = m === false ? null : { ...MODS[k], ...(m && typeof m === 'object' ? m : {}) }; }
@@ -331,16 +344,17 @@ export class MusicVideoDirector {
     const glow = (name) => { let a = this.glow.get(name); if (!a) this.glow.set(name, (a = new Float32Array(N))); return a; };
 
     // --- the rules' pulses, in time order
-    const count = this.fxCount = {};
+    const count = this.fxCount = {}; let swept = false;
     for (const p of fx.sort((a, b) => a.t - b.t)) {
       count[p.type] = (count[p.type] || 0) + 1;
       const k = touch(p), flip = p.alternate && (p.index || 0) % 2 ? -1 : 1;
       if (p.type === 'light_pulse') {
         const which = p.light || 'strobe'; if (!LIGHTS.includes(which)) throw new Error(`${p.where}: light_pulse: light is one of ${LIGHTS.join(', ')}`);
-        const a = (p.amount ?? 1) * k, arr = T[which];
+        const a = (p.amount ?? 1) * k * (which === 'azimuth' || which === 'elevation' ? flip : 1), arr = which === 'azimuth' ? T.az : which === 'elevation' ? T.el : T[which];
+        if (which === 'azimuth' || which === 'elevation') swept = true;
         this.pulse(p.t, p.attack ?? 0, p.hold ?? 0.017, p.decay ?? 0.12, (i, e) => { arr[i] += a * e; });
       } else if (p.type === 'highlight_group' || p.type === 'highlight_part') {
-        const spec = p.group ?? p.part ?? 'all', all = groupParts(spec);
+        const spec = p.group ?? p.part ?? 'all', all = p.type === 'highlight_part' && p.part !== undefined ? partNames(spec) : groupParts(spec);
         if (!all) throw new Error(`${p.where}: ${p.type}: ${JSON.stringify(spec)} names no part or group (${GROUP_NAMES.join(', ')}, a part name, "all")`);
         const a = clamp((p.amount ?? 1) * k, 0, 1);
         for (const name of p.chase ? chase(all, p) : all) { const arr = glow(name); this.pulse(p.t, p.attack ?? 0, p.hold ?? 0.03, p.decay ?? 0.22, (i, e) => { arr[i] = Math.max(arr[i], a * e); }); }
@@ -365,6 +379,7 @@ export class MusicVideoDirector {
     for (const k in LOOKS) for (let i = 0; i < N; i++) L[k][i] = clamp(L[k][i], LOOKS[k][1], LOOKS[k][2]);
     for (const k of ['key', 'rim', 'core', 'strobe']) for (let i = 0; i < N; i++) T[k][i] = clamp(T[k][i], 0, 8);
     for (let i = 0; i < N; i++) T.ambient[i] = clamp(T.ambient[i], 0, 1);
+    if (swept) this.keyStock = false;
     // is the lens or the tilt ever off neutral? then the director has a camera even with no cue of its own
     this.lensed = L.fov.some((x) => x !== 1) || L.roll.some((x) => x !== 0) || dolly.some((x) => x !== 1);
     // the spring that holds the exploded view firms up round the stretches where a field plays, and lets go between
@@ -591,6 +606,12 @@ export class MusicVideoDirector {
   reset() { if (!this.saved) this.saved = { ...TL }; }
   restore() { if (this.saved) Object.assign(TL, this.saved); this.saved = null; }
   timeScale(frame) { return this.ts[clamp(frame, 0, this.frames - 1)]; }
+  gravity(frame) { return this.grav[clamp(frame, 0, this.frames - 1)]; }
+  // the callouts at time t for the labels-only HUD: { age, fade, only }, or null outside every window
+  callouts(t) {
+    for (const w of this.labelWindows) if (t >= w.a && t <= w.b) return { age: t - w.a, fade: Math.min(1, (w.b - t) / w.fade), only: w.only };
+    return null;
+  }
   // the force fields for a frame, as BlastController.update takes them, or null while none plays
   fields(frame) {
     if (!this.fielded) return null;
@@ -607,7 +628,7 @@ export class MusicVideoDirector {
       else if (e.type === 'screw') bus.popScrew();
       else if (e.type === 'latch') bus.breakLatch();
       else if (e.type === 'sock') bus.ejectSock();
-      else if (e.type === 'blast') bus.triggerBlast();
+      else if (e.type === 'blast') { if (e.free || e.springDelay > 0) bus.fire('blast', { free: !!e.free, springDelay: +e.springDelay || 0 }); else bus.triggerBlast(); }
       else if (e.type === 'reassemble') bus.reassemble();
       else bus.fire(e.type, e);                              // form, drop, rearm
     }
@@ -623,7 +644,7 @@ export class MusicVideoDirector {
   look(t) {
     const m = this.mods, f = this.fx;
     return { gain: this.at(m.gain, t) + this.at(m.bloom, t), fill: this.at(m.fill, t), glitch: this.at(m.glitch, t), shake: this.at(m.shake, t),
-      contrast: this.at(f.contrast, t), gamma: this.at(f.gamma, t), pivot: this.pivot, invert: this.at(f.invert, t), tear: this.at(f.glitch, t), tint: this.tintAt(t), tintAmount: this.at(f.tintAmount, t) };
+      contrast: this.at(f.contrast, t), gamma: this.at(f.gamma, t), pivot: this.pivot, invert: this.at(f.invert, t), tear: this.at(f.glitch, t), tint: this.tintAt(t), tintAmount: this.at(f.tintAmount, t), fade: this.at(f.fade, t) };
   }
   tintAt(t) {
     const K = this.tints; let j = 0; while (j < K.length - 1 && t >= K[j + 1].t) j++;

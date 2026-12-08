@@ -68,7 +68,7 @@ Any part may be left out. The analysis alone plays its own single lifecycle on i
 
 ### mv_script.json
 
-`public/demo/mv_script.json` is a worked example, and a whole one: a 188-second cut in four acts, each starting on a named marker with everything inside it written relative to that marker, so an act is retimed by moving one line. It has a close-up opening, three slow-motion blasts with orbits and freezes, re-blasts on the downbeat, a pile dropped on the floor and lifted back into the exploded view, three rearms, rules on the vocals, the grid and the snare, and a character grid that pulses, ramps and oscillates.
+`public/demo/mv_script.json` is a worked example, and a whole one: the 188-second final cut v2. Every act hangs on a named marker and the rules' ranges are written in markers too, so a moment is retimed by moving one line. It runs the machine through five cycles: ballistic blasts in slow motion with the camera jumping on the hits, exploded views played by force fields and macro cuts, gravity switched between weightless and a slam, fast reassemblies, a labelled diagram, and a hit-chart rule for every lane in every state. `node scripts/cut_sheet.mjs --audio-data … --script …` prints its cut sheet.
 
 ```json
 {
@@ -99,7 +99,7 @@ Any part may be left out. The analysis alone plays its own single lifecycle on i
 
 Marker names are letters, digits and underscores. A marker may be written in terms of the markers above it (`"boom2": "drop2 + 4bar"`).
 
-**`events`** are the lifecycle, and are explicit: `latch`, `sock`, `blast`, `form` (the exploded view without a blast), `drop` (let the exploded view fall), `reassemble` (springs carry every part home, which takes about five seconds), `rearm`, `spark` (`n`), `screw`, `fault` (`label`). Leave `events` out, or write `"events": "phases"`, for the analysis's own single lifecycle.
+**`events`** are the lifecycle, and are explicit: `latch`, `sock`, `blast` (with `"free": true` a ballistic one: no spring takes hold, and the parts fly, fall and bounce as thrown until a `form` gathers them into the exploded view or a `reassemble` takes them home; with `"springDelay": 1.5` the spring waits that many seconds of the parts' own time), `form` (the exploded view without a blast), `drop` (let the exploded view fall), `reassemble` (springs carry every part home, which takes about five seconds), `rearm`, `spark` (`n`), `screw`, `fault` (`label`). Leave `events` out, or write `"events": "phases"`, for the analysis's own single lifecycle.
 
 `rearm` is what makes more than one cycle possible. It puts the machine back in one frame: every part at home, all 39 joints and 24 screws rebuilt, the blast controller idle, the fault log wiped. Parts that are not home yet snap there, so put a `reassemble` a few seconds earlier for a seamless return (`{ "type": "rearm", "reassemble": 5 }` schedules it for you), or put the `rearm` on a camera cut. Each cycle then has its own wear: `stress` climbs slowly to the cycle's failure point, accelerates to exactly 1 at its blast, and is let go as the machine is reassembled, so screws pop and the cabinet rattles and bulges ahead of every blast. The phase timestamps in `TL` are moved to whichever cycle the song is in, which is what keeps the HUD, the effects and the stock camera in step. A `blast` while the machine is already apart kicks the parts out again.
 
@@ -113,13 +113,15 @@ Marker names are letters, digits and underscores. A marker may be written in ter
 
 An absolute heading is reached the short way round; only a relative one turns the long way. `ease` is `linear`, `smooth` (the default), `in`, `out`, `inout` or `step`. The camera at a given time is computed from that time alone, so seeking backward leaves nothing behind. With no `camera` at all the stock lifecycle camera plays.
 
-**`tracks`** are `timeScale`, `asciiDensity`, `stress`, and the looks: `fov`, `roll`, `contrast`, `gamma`, `tintAmount`, `invert`, `glitch` (see *The v2 instruments*). Each is a number, a list of keys, or `{ keys, lfo, mod }`. A `stress` track replaces the wear the cycles work out for themselves, unless it says `"base": "auto"`, which lays its keys, lfo and mod over that wear (`{ "base": "auto", "mod": [{ "source": "curves.rms", "amount": 0.3, "range": [a, b] }] }` pushes a build-up harder where the song is loud).
+**`tracks`** are `timeScale`, `asciiDensity`, `stress`, `gravity`, and the looks: `fov`, `roll`, `contrast`, `gamma`, `tintAmount`, `invert`, `glitch` (see *The v2 instruments*). Each is a number, a list of keys, or `{ keys, lfo, mod }`. A `stress` track replaces the wear the cycles work out for themselves, unless it says `"base": "auto"`, which lays its keys, lfo and mod over that wear (`{ "base": "auto", "mod": [{ "source": "curves.rms", "amount": 0.3, "range": [a, b] }] }` pushes a build-up harder where the song is loud).
 
 - `keys`: `{ "t", "v", "ease" }`; the ease shapes the move that arrives at the key.
 - `lfo`: `{ "range": [a, b], "period": "2bar", "min": 0.4, "max": 1, "phase": 0, "fade": 0.5 }`, a cosine between `min` and `max`, faded in and out at the ends of its range.
 - `mod`: `{ "source": "curves.kick_transient", "amount": -0.28, "range": [a, b] }`, any signal of the analysis added on top.
 
 `timeScale` is simulation seconds per second of the song: `1` normal, `0.15` a slow-motion blast, `0` a freeze frame, above 1 a fast-forward (up to 4, taken in sub-steps). Only the physics and the particles are slowed. The camera, the shaders and the song run on, which is what lets the camera orbit parts that hang still in the air. The blast's white flash fades on the song's clock too.
+
+`gravity` is the room's gravity as a multiple of normal: `0` weightless, `1` normal, `1.5` to `2` a slam (a key with `"ease": "step"` switches it on a frame; the `gravity_pulse` action takes `to`, `attack`, `hold`, `release`). It reaches whatever is falling: the debris of a free blast, a dropped pile, a popped screw. Parts held by the exploded view's spring, and the whole machine, do not feel it.
 
 `asciiDensity` is the fineness of the character grid relative to the page's own: `1` is the stock grid, `0.25` a chunky one with a quarter of the columns, above 1 finer (down to characters 3 device pixels wide). It can change on every frame. Nothing is resized or reset when it does, and the framing does not move (see *Picture pipeline*).
 
@@ -161,7 +163,7 @@ Any action may add `"blast": true` to fire a blast with it.
 | `sparks` | `curves.snare_transient` | arcs from the machine while it is whole and worn |
 | `faults` | `novelty_events` | events that stand out become lines in the fault log |
 
-**`hud`**: `{ "telemetry": "minimal" }` leaves out the telemetry lines (cycle count, exhaust, vibration, cause of failure) and keeps the title, the act and phase, the fault log, the callouts and the timeline. With more than one cycle the HUD says which act the song is in (`ACT 2/4`) and does not tell the first one's story again: a rebuilt machine counts its rebuilds, and one opened with `form` is in service mode, not a failure.
+**`hud`**: `{ "mode": "labels_only", "labels": [ { "range": ["bar:87", "bar:92"], "parts": ["drum", "motor", "door"], "fade": 0.8 } ] }` draws no HUD at all (no header, act, telemetry, fault log, timeline or keys) except the margin callouts, with their leader lines, inside the windows listed; `parts` keeps a sparse set of them (part names; left out, every callout). `{ "telemetry": "minimal" }` leaves out the telemetry lines (cycle count, exhaust, vibration, cause of failure) and keeps the title, the act and phase, the fault log, the callouts and the timeline. With more than one cycle the HUD says which act the song is in (`ACT 2/4`) and does not tell the first one's story again: a rebuilt machine counts its rebuilds, and one opened with `form` is in service mode, not a failure.
 
 **`channels`** re-feeds any of the nine bus channels from any signal: `{ "kick": { "source": "curves.kick", "gain": 1, "bias": 0 } }`. Without it they are shaped as the encoder's engine track shapes them, cycle by cycle: kicks and sparks grow with wear, the drum never stops once running, the freed drum coasts on the bass and stops for reassembly.
 
@@ -177,7 +179,7 @@ The analysis's `hit_chart` (dryer-audio-encoder 2.1) holds every kick, snare, hi
 
 | action `type` | does | parameters |
 | --- | --- | --- |
-| `light_pulse` | pulses one light of the rig | `light`: `strobe` (the default), `key`, `rim`, `core`, `ambient`; `amount`, `attack`, `hold`, `decay` |
+| `light_pulse` | pulses one light of the rig | `light`: `strobe` (the default), `key`, `rim`, `core`, `ambient`, or `azimuth` / `elevation` to swing the key light (radians; `alternate` swings it left, right, left…); `amount`, `attack`, `hold`, `decay` |
 | `highlight_group`, `highlight_part` | lights parts up: faces past the fill and the depth fade, outline harder than any other | `group` / `part`; `amount` (0..1), `attack`, `hold`, `decay`; `chase` steps through the group one firing at a time (`width` parts lit, `step` further on each time) |
 | `group_impulse` | moves a group physically | `group`; `kind`: `jolt` (a shove that springs back; `amount` in inches), `rattle` (the same, ringing, each part its own way), `twist` (radians), `spin` (a burst of speed on what turns, rad/s at the drum); `dir`: `out`, `up`, `random` or `[x, y, z]`; `alternate`; `chase` |
 | `force_field_pulse` | pulses a force field on the exploded view | `field`: `radial_pulse` (default), `orbital_swirl`, `vertical_wave`; `amount`, `direction`: `out` / `in`, `alternate`, `attack`, `hold`, `decay` |
@@ -209,7 +211,7 @@ Every one of them takes `sensitivity` (0..1, default 0.6): how far the hit's vel
 
 Every `intensity`, the key's `azimuth` and `elevation`, and `ambient` are tracks: a number, keys, or `{ keys, lfo, mod }`. The brightness matching of coarse character grids is unaffected: both grids are lit by the same rig before they are compared.
 
-**The looks** are tracks: `contrast` (1 is neutral; above it the darks crush to nothing and the outlines, which sit well above the pivot, come through harder; `{ "keys": […], "pivot": 0.35 }` moves the pivot), `gamma`, `fov` (with `"dolly": 1` the camera moves with the lens, a dolly zoom), `roll`, `invert`, `glitch`, and `tintAmount`. The picture is monochrome until `tintAmount` is above 0; **`tint`** is then the colour: `"amber"`, `"red"`, `"cyan"`, `"blue"`, `"green"`, `"#rrggbb"`, `[r, g, b]`, or `{ "keys": [ { "t": "bar:9", "color": "amber" }, { "t": "bar:11", "color": "cyan" } ] }`.
+**The looks** are tracks: `contrast` (1 is neutral; above it the darks crush to nothing and the outlines, which sit well above the pivot, come through harder; `{ "keys": […], "pivot": 0.35 }` moves the pivot), `gamma`, `fov` (with `"dolly": 1` the camera moves with the lens, a dolly zoom), `roll`, `invert`, `glitch`, `fade` (1 is the picture as it is, 0 black), and `tintAmount`. The picture is monochrome until `tintAmount` is above 0; **`tint`** is then the colour: `"amber"`, `"red"`, `"cyan"`, `"blue"`, `"green"`, `"#rrggbb"`, `[r, g, b]`, or `{ "keys": [ { "t": "bar:9", "color": "amber" }, { "t": "bar:11", "color": "cyan" } ] }`.
 
 **`fields`** play on the exploded view only, and never take a part out of the spring that holds it there, so nothing leaves the picture:
 
@@ -282,6 +284,7 @@ scripts/
   render_video.mjs        deterministic MP4 export, with the song muxed in
   verify.mjs              end-to-end checks
   verify_mv.mjs           checks of the music-video layer
+  cut_sheet.mjs           a timestamped cut sheet of a show: acts, blasts, gravity, time scale, label windows
 public/demo/
   mv_script.json          a worked example of a director's script
   mv_script_v2_infra.json a 15-second stress test of the v2 instruments

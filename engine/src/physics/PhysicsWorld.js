@@ -54,6 +54,7 @@ export class PhysicsWorld {
     this.rng = mulberry32(0x5eed);
     this.rngFx = mulberry32(0xbea7);   // directions of rattles; its own stream, so choreography never shifts the machine's dice
     this.jolts = new Map(); this.joltsLeft = false;
+    this.gScale = 1;                   // the world's gravity as a multiple of GRAVITY (the director's gravity track)
     this.chassis.reset();
     this.sockOut = false; this.frame = 0; this.hold = null; this.byCollider = new Map();
     this.lag = 0; this.tick = -1;   // how far the simulation clock is behind the song's, and the last rattle tick
@@ -121,10 +122,11 @@ export class PhysicsWorld {
     return true;
   }
   // the blast; fired again once the machine is apart, it kicks the parts out of the exploded view a second time
-  triggerBlast() {
+  // opts: { free, springDelay } for a ballistic blast (see BlastController.trigger)
+  triggerBlast(opts) {
     if (this.blast.mode === 'reassemble') return false;
     if (this.chassis.active) { this.constraints.releaseAll(); this.chassis.active = false; }
-    this.blast.trigger(this.chassis, this.hold && this.hold.part);
+    this.blast.trigger(this.chassis, this.hold && this.hold.part, opts);
     return true;
   }
   // the exploded view without the blast; true when this took the machine apart, false when it only called strays back
@@ -304,6 +306,9 @@ export class PhysicsWorld {
   step(bus, scale = 1) {
     const frame = this.frame++, n = Math.max(1, Math.ceil(scale - 1e-9)), dt = (DT * scale) / n;
     this.lag += DT - DT * scale;
+    // the gravity track: the room's gravity itself changes, and whatever was at rest has to be told
+    const gs = bus.gravity ?? 1;
+    if (gs !== this.gScale) { this.gScale = gs; this.world.gravity = { x: 0, y: GRAVITY * gs, z: 0 }; for (const p of this.bodies) if (p.free && p.body.isSleeping()) p.body.wakeUp(); }
     if (!(scale > 0)) { for (const p of this.bodies) this.remember(p); return; }
     for (let i = 0; i < n; i++) {
       // the simulation clock; while it has never been dilated it is exactly the song's, frame for frame

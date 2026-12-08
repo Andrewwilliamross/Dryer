@@ -73,6 +73,7 @@ export class Constraints {
     this.freeBody(p);
     p.body.setLinvel({ x: chassis.vel[0] * 0.3 + pv[0], y: Math.max(0, chassis.vel[1] * 0.3) + pv[1], z: chassis.vel[2] * 0.3 + pv[2] }, true);
     p.body.setAngvel({ x: (rng() * 2 - 1) * 14, y: (rng() * 2 - 1) * 14, z: (rng() * 2 - 1) * 14 }, true);
+    p.body.setLinearDamping(0.5); p.body.setAngularDamping(1.2);   // a screw on the floor comes to rest, rather than rolling out of the room
     this.popped++;
     return true;
   }
