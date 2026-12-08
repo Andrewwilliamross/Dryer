@@ -4,6 +4,7 @@ import { buildCabinet } from './Cabinet.js';
 import { buildDrumAssembly } from './DrumAssembly.js';
 import { buildDriveAndHeat } from './DriveAndHeat.js';
 import { buildLoadAndFasteners } from './LoadAndFasteners.js';
+import { tagGroups } from './Groups.js';
 
 export function buildMachine() {
   const reg = new PartRegistry();
@@ -11,5 +12,5 @@ export function buildMachine() {
   buildDrumAssembly(reg);
   buildDriveAndHeat(reg);
   const screwCount = buildLoadAndFasteners(reg);
-  return { parts: reg.parts, byName: reg.byName, screwCount };
+  return tagGroups({ parts: reg.parts, byName: reg.byName, screwCount });
 }

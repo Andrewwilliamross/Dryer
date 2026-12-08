@@ -63,9 +63,15 @@ export class HudOverlay {
       return;
     }
     if (t < TL.T_LAB - 0.6 || t > TL.T_TOUR + 0.9) return;
-    const fade = 1 - sm(TL.T_TOUR, TL.T_TOUR + 0.9, t);
+    this.callouts(t - (TL.T_LAB - 0.6), 1 - sm(TL.T_TOUR, TL.T_TOUR + 0.9, t), rig);
+  }
+  // The margin callouts: each label typed out in turn from `age` seconds on, with a leader line to its part where
+  // the part is now. only: a Set of part names to keep (a sparse diagram), or nothing for all of them.
+  callouts(age, fade, rig, only = null) {
+    const { cols, rows } = this.grid; let order = 0;
     for (const s of this.slots) {
-      const a = t - (TL.T_LAB - 0.6) - s.order * 0.11; if (a <= 0) continue;
+      if (only && !only.has(s.p.name)) continue;
+      const a = age - (only ? order++ : s.order) * 0.11; if (a <= 0) continue;
       const n = Math.min(s.text.length, Math.floor(a * 60)), g = Math.floor((cols < 100 ? 170 : 215) * fade), lx = s.left ? 1 : cols - 2;
       this.put(s.left ? lx : lx - s.text.length + 1, s.row, s.text.slice(0, n), g);
       if (n < s.text.length || cols < 100) continue;
@@ -135,9 +141,16 @@ export class HudOverlay {
   //        blast -> reassembly cycle the song is in and how many it has, whether this one is taken apart on purpose
   //        rather than blown up, and whether the script asked for the telemetry lines to be left out
   //   ui:  { play, labels, bar: [items], over: id, tip, status, tag, hint, help: [lines] } when the page is interactive
+  //   only: 'labels' leaves out everything but the callouts (no header, act, telemetry, fault log, timeline, keys or
+  //        hints), and those are drawn only while `callouts` says so: { age, fade, only } as callouts() takes them
   draw(state) {
     const { t, bus, rig, physics, ui } = state, { cols, rows } = this.grid, v = bus.values, big = cols >= 120, ph = v.phase, G = 200, D = 120;
     this.ch.fill(0); this.g.fill(0); this.bands = []; this.hit = [];
+    if (state.only === 'labels' && !(ui && ui.play)) {
+      const c = state.callouts; if (c && c.fade > 0) this.callouts(c.age, c.fade, rig, c.only || null);
+      if (ui && ui.help) this.box(ui.help);                     // asked for by hand; never in an export
+      this.paint(); return;
+    }
     const pre = physics.chassis.active, s = v.stress, play = !!ui && ui.play;
     // A song can take the machine through several cycles. The copy says which one this is, and does not tell the
     // first one's story again: a rebuilt machine has a history, and one opened up on purpose has not failed.

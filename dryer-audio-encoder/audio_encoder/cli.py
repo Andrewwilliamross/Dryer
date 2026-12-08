@@ -41,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="pitch tracker (default: auto = pyin, falling back to yin, then autocorr)")
     p.add_argument("--device", default="auto", choices=["auto", "cpu", "mps", "cuda"], help="device for the neural models")
     p.add_argument("--max-events", type=int, default=None, help="ceiling on novelty_events (default: 40 per minute)")
+    p.add_argument("--max-hits-per-minute", type=float, default=None, metavar="N",
+                   help="ceiling on hit_chart, all six lanes together; the weakest hits go first (default: no ceiling)")
     p.add_argument("--tags", type=int, default=TOP_CATEGORIES, dest="top_tags", help=f"ceiling on tag_curves (default: {TOP_CATEGORIES})")
     p.add_argument("--engine-track", default=None, metavar="FILE.json",
                    help="also write the track in the form the engine's SignalBus.loadTrack() accepts")
@@ -60,6 +62,7 @@ def _summary(result, out: Path, seconds: float) -> str:
     stem = m["stem_model"] + (f" (asked for {m['stem_model_requested']})" if m["stem_model"] != m["stem_model_requested"] else "")
     tags = m["tags_backend"] + (f" (asked for {m['tags_backend_requested']})" if m["tags_fallback"] else "")
     ss = result.stemset
+    hc, bg = m["hit_chart"], m["beat_grid"]
     cache = "cache disabled" if ss.cache_path is None else f"cache hit: {ss.cache_path}" if ss.cache_hit else f"separated in {ss.seconds:.1f} s on {ss.device}, cached: {ss.cache_path}"
     lines = [
         f"wrote {out}  ({size:.2f} MB, {len(pkg['curves'])} curves + {len(pkg['tag_curves'])} tag curves x {m['num_frames']} frames at {m['fps']} fps)",
@@ -69,6 +72,9 @@ def _summary(result, out: Path, seconds: float) -> str:
         f"  pitch     {m['pitch_backend']}: voiced {m['pitch'].get('voiced_fraction', 0):.0%}, range {m['pitch'].get('range_hz', [0, 0])[0]:.0f}-{m['pitch'].get('range_hz', [0, 0])[1]:.0f} Hz",
         f"  tags      {tags}: {', '.join(pkg['tag_curves']) or 'none'}",
         f"  events    {len(pkg['novelty_events'])}: " + ", ".join(f"{k} {v}" for k, v in list(m['event_labels'].items())[:6]),
+        f"  hits      {hc['total']} ({hc['per_minute']:.0f}/min, {hc['resolution_ms']:g} ms envelope): " + ", ".join(f"{k} {v}" for k, v in hc["lanes"].items()),
+        f"  grid      {bg['method']} from {bg['source']}: beats_on_hits {bg['beats_on_hits']} of {len(pkg['grid']['beats'])} beats, "
+        f"{hc['beats_on_chart']:.0%} of beats within 35 ms of a chart kick or snare",
         "  sections  " + " | ".join(f"{s['label']} {s['start']:.0f}-{s['end']:.0f}" for s in pkg["sections"]),
         "  phases    " + "  ".join(f"{k[2:]} {ph[k]:.2f}" for k in ph) + f"   (T_BOOM: {m['climax']['method']})",
         f"  time      {seconds:.1f} s  (" + ", ".join(f"{k} {v:.1f}" for k, v in result.timings.items() if k != "total" and v >= 0.05) + ")",
@@ -85,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("audio_encoder").setLevel(logging.ERROR if args.quiet else logging.INFO if args.verbose else logging.WARNING)
     cfg = EncoderConfig(fps=args.fps, model=args.model, cache_dir=args.cache_dir, boom_time=args.boom_time, overrides=args.overrides,
                         tagger=args.tagger, pitch_backend=args.pitch_backend, device=args.device, use_cache=not args.no_cache,
-                        max_events=args.max_events, top_tags=args.top_tags, allow_download=not args.offline,
+                        max_events=args.max_events, max_hits_per_minute=args.max_hits_per_minute, top_tags=args.top_tags, allow_download=not args.offline,
                         progress=args.verbose and sys.stderr.isatty())
     started = time.perf_counter()
     try:
